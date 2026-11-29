@@ -7,8 +7,8 @@ whatever hour the run wakes.
 
 | Skill | Source | Upstream commit |
 |---|---|---|
-| `night-shift-worker` | `factoryengineering/skills` | `88b3945549df0d3ee05f057793f6c3613d64db8f` |
-| `refining-issues` | `factoryengineering/skills` | `88b3945549df0d3ee05f057793f6c3613d64db8f` |
+| `night-shift-worker` | `factoryengineering/skills` | `57278a9b70cfc17df923610d041fa1bf2b64e231` |
+| `refining-issues` | `factoryengineering/skills` | `57278a9b70cfc17df923610d041fa1bf2b64e231` |
 | `degrees-of-freedom` | `michaellperry/skills` | `f528e6bffd7f8660be360f0b302c0a10fecf9acd` |
 
 To take an upstream change, re-copy the skill directory from its source, update

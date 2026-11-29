@@ -3,10 +3,10 @@ name: night-shift-worker
 description: Works one GitHub issue through to a stacked pull request, unattended. Reproduces the defect or verifies a fix that already merged, fixes with a regression test, resolves a base branch that may not exist yet, registers the chain as a GitHub stack, drives CI green through one review round, then stops. Use when a scheduled routine or a person hands over a single issue number to work, when a merged pull request already exists and the job is verification rather than repair, when a fix must stack on a lower layer's branch, or when a blocker should become a recorded question instead of a guessed patch.
 metadata:
     github-path: skills/night-shift-worker
-    github-pinned: 88b3945549df0d3ee05f057793f6c3613d64db8f
-    github-ref: 88b3945549df0d3ee05f057793f6c3613d64db8f
+    github-pinned: 57278a9b70cfc17df923610d041fa1bf2b64e231
+    github-ref: 57278a9b70cfc17df923610d041fa1bf2b64e231
     github-repo: https://github.com/factoryengineering/skills
-    github-tree-sha: 36c93fa240689da2725b43970ef3cac4ffee0cc2
+    github-tree-sha: 2ca4017e8ea4a038d01c3917bda5596b8b30a80d
 ---
 
 # Night Shift Worker
@@ -103,7 +103,7 @@ Task Progress:
 - [ ] Resolve the base branch, push, open the pull request
 - [ ] Register the stack, or record that registration is unavailable
 - [ ] Confirm CI ran on this layer, by its `event`
-- [ ] One review round, then stop
+- [ ] One review round, then stop; if the lower layer moves meanwhile, merge it in, never rebase
 - [ ] Record the outcome, whatever it was
 - [ ] Close the Night Shift Log console, before anything that can stop the run
 - [ ] If the log was unreachable, send a push notification before stopping
@@ -124,6 +124,8 @@ Where the config does ask for a repro and it fails, that is a finding rather tha
 Then fix. Where the fix changes behavior, add a regression test that fails before and passes after. Keep the change minimal. Record anything you notice beyond the issue's scope as a note in the pull request rather than widening the diff.
 
 **A test earns its place by being able to fail for a reason other than someone editing the very thing it quotes.** Where the fix changes behavior, the regression test is that proof, it fails before and passes after, and it is not optional. Its failure before the change has to be the old behavior, reached through code that already existed. A test whose only failure before the change is a missing name or a compile error shows that the new code is new, not that anything behaved differently.
+
+**A test of a refusal models the party being refused.** Where an acceptance clause says a party is refused, give the test's adversary everything that party would really hold in the scenario the issue describes: the tokens and cookies it was issued, the state it was handed, and any secret it generated itself. Withhold only what the defence is meant to deny. A request stripped of everything proves that an anonymous caller is refused, which nobody doubted, and it passes while the adversary the clause names succeeds. Name in the pull request what the test's adversary holds and what it withholds, so a reviewer can compare it with the issue's threat.
 
 Where the change alters no behavior, as with an export, a type, a rename or a refactor, there is no before to show. The tests that already drive that behavior show it held. Name them in the pull request, and add none.
 
@@ -197,6 +199,8 @@ A review comment is a claim, not a verdict. Verify it against the repository bef
 
 **Stop when CI is green on the current head and that one review round is complete**, either because the reviewer left no suggested changes or because you have addressed all of them. Then unsubscribe and cancel your check-ins, and end your claim once the run has nothing left to write, as *Claim the issue before any other work* says. Do not cycle into further rounds. Until both conditions hold, schedule a check-in before ending a turn, and re-arm it each time.
 
+**When your lower layer moves, merge it in; never rebase.** A lower layer can push a review fix while yours is open. Bring it in with `git merge origin/<lower branch>`, never with a rebase. Layers above yours were cut from your current head, and a rebase rewrites the commits they hold, so each of them goes silently conflicted and its CI stops running. Where the merge conflicts, keep your layer's own change. Then read `git diff origin/<lower branch> HEAD`: it must show your layer's change and nothing else. Push normally, and confirm CI by its `event`, as [stacking.md](stacking.md) says. A layer above yours needs nothing from you. As the stack merges, the morning review brings each layer above up to date, including one that a restack strands, as *The layer above a restacked one* in `night-shift-review`'s `merging.md` says.
+
 **A resume comment means stand down.** A later dispatch that reads your pull request as stopped says so on it, naming the acceptance it found unmet. One posted after your last push means that session now owns the branch: reply once that you are standing down, unsubscribe, cancel your check-ins, mark your claim `finished`, and stop. Two sessions pushing to one branch is the failure the duplicate check exists to prevent, and yielding to the newer one always terminates, because it only resumed after you had gone quiet.
 
 **Check-run events name a stale head.** An event can arrive for a commit the pull request has already moved past, so acting on the SHA in the event can declare green on a commit that is no longer current. Always re-read the pull request's own head before concluding anything about its state, and treat the event as a nudge to look rather than as a report of what is true.
@@ -214,6 +218,7 @@ Only then run the config's `## After the pull request`. A value of `none` means 
 ## Hard limits
 
 - Never push to `main`, and never push to a branch a live session holds. Resuming a stopped session's branch, under *Before you start*, is the only exception.
+- Never force-push, and never rewrite history on a worker branch: no rebase, amend or reset of a pushed commit. Bring a lower layer's changes in with a merge. The one rewrite a stack receives is the host's own restack after a lower layer merges, which is not a push of yours.
 - Never merge a pull request.
 - Never close an issue, and never remove the queue label except as part of the question swap.
 - Never skip, disable, or quarantine a test to get a green build.
@@ -227,7 +232,7 @@ Only then run the config's `## After the pull request`. A value of `none` means 
 
 | Resource | Purpose |
 |---|---|
-| [stacking.md](stacking.md) | Resolving a base branch, registering the chain, confirming a run by its `event` |
+| [stacking.md](stacking.md) | Resolving a base branch, taking a lower layer's new commits, registering the chain, confirming a run by its `event` |
 | [verifying-a-merged-fix.md](verifying-a-merged-fix.md) | What to do when a fix already landed |
 | [night-shift-log.md](night-shift-log.md) | Recording the outcome of a dispatch |
 | [scripts/register-stack.sh](scripts/register-stack.sh) | Execute. Registers a chain of pull requests as a GitHub stack |
