@@ -3,8 +3,8 @@ name: refining-issues
 description: Turns a backlog issue in a night-shift repository into one that an unattended agent can implement, and turns a coupled set into a chain that stacks. Use when drafting a new issue from a goal, when auditing whether an issue is ready for the queue label, when an issue comes back from the night shift with a question answered or a pull request returned, when grouping issues for planning, when an issue's acceptance ends in an unmade decision, when two issues must land together, when an issue asks for a test that guards a redundancy rather than removing it or manufactures one by quoting a document, or when a change to an authority document has just changed how a set of issues is partitioned. Encodes eight checks — five that decide readiness and three that decide independence — plus the five moves that fix a failed check.
 metadata:
     github-path: skills/refining-issues
-    github-pinned: 35cc8b355861f53e4e7bbaf4e5d62a63532d80d2
-    github-ref: 35cc8b355861f53e4e7bbaf4e5d62a63532d80d2
+    github-pinned: 88b3945549df0d3ee05f057793f6c3613d64db8f
+    github-ref: 88b3945549df0d3ee05f057793f6c3613d64db8f
     github-repo: https://github.com/factoryengineering/skills
     github-tree-sha: e14a1a9eef7d9571858461bdd18f4b37cae117e8
 ---
