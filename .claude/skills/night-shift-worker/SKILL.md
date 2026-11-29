@@ -3,10 +3,10 @@ name: night-shift-worker
 description: Works one GitHub issue through to a stacked pull request, unattended. Reproduces the defect or verifies a fix that already merged, fixes with a regression test, resolves a base branch that may not exist yet, registers the chain as a GitHub stack, drives CI green through one review round, then stops. Use when a scheduled routine or a person hands over a single issue number to work, when a merged pull request already exists and the job is verification rather than repair, when a fix must stack on a lower layer's branch, or when a blocker should become a recorded question instead of a guessed patch.
 metadata:
     github-path: skills/night-shift-worker
-    github-pinned: 35cc8b355861f53e4e7bbaf4e5d62a63532d80d2
-    github-ref: 35cc8b355861f53e4e7bbaf4e5d62a63532d80d2
+    github-pinned: 88b3945549df0d3ee05f057793f6c3613d64db8f
+    github-ref: 88b3945549df0d3ee05f057793f6c3613d64db8f
     github-repo: https://github.com/factoryengineering/skills
-    github-tree-sha: 901bfcd76efe25bd1e179cd2d92d9b0ab551d24c
+    github-tree-sha: 36c93fa240689da2725b43970ef3cac4ffee0cc2
 ---
 
 # Night Shift Worker
@@ -50,7 +50,7 @@ The cost the check exists to prevent is **two sessions pushing different fixes f
 
 | What the issue and pull request show | What it means | What to do |
 |---|---|---|
-| Another run's live claim on the issue, a check run in progress, or a push, comment or review inside the last six hours | A session is live | **Stop.** If a pull request exists, comment `Duplicate dispatch, no-op.` on it. If none does, leave no comment: the claim already shows the issue is held. Then **record `findNoChange`**, its summary saying a live session holds the issue and naming the evidence: the claim's comment id, the check run in progress, or the kind and time of the recent push, comment or review. |
+| Another run's live claim on the issue, a check run in progress, or a push, comment or review inside the last six hours that the most recent `finished` claim does not cover | A session is live | **Stop.** If a pull request exists, comment `Duplicate dispatch, no-op.` on it. If none does, leave no comment: the claim already shows the issue is held. Then **record `findNoChange`**, its summary saying a live session holds the issue and naming the evidence: the claim's comment id, the check run in progress, or the kind and time of the recent push, comment or review. |
 | No pull request and no live claim | Nobody is working the issue | **Claim it**, below, then work it. |
 | A pull request with none of those for six hours, and some of the issue's acceptance unmet | A session stopped before the issue was done | **Claim it**, then **resume**, below. |
 | A pull request with none of those for six hours, which covers the acceptance | The work is done and a human has yet to merge | **Stop.** Leave no comment. Then **record `findNoChange`**, its summary naming the pull request and the head SHA whose diff covers the acceptance. |
@@ -72,9 +72,21 @@ Six hours is several times the longest wait this protocol asks a worker to hold,
 2. **Comment on the issue:** `Night shift: claimed (<token>).`
 3. **Re-read the issue's comments.** If another run's live claim is older than yours, stand down: edit your own claim to `Night shift: claimed (<token>), stood down.`, and stop. Order claims by comment id, not by timestamp. Timestamps have one-second resolution, so two runs fired together can tie, and ids cannot.
 
-A claim is **live** when it was posted inside the last six hours and has not been edited to say `stood down` or `released`. Six hours is the same window as the pull request's, for the same reason.
+A claim is **live** when it was posted inside the last six hours and has not been edited to say `stood down`, `released` or `finished`. Six hours is the same window as the pull request's, for the same reason.
 
-**Release the claim when you stop without a pull request**: a repro that fails, a recorded question, nothing to fix. Edit it to `Night shift: claimed (<token>), released.`, so the next dispatch need not wait out the window. Once you have opened a pull request, it carries the evidence, so leave the claim as it is.
+**End the claim as the run's last write**, however the run ends, and never before. Until then it is what tells another dispatch that the issue is held, and a run is still working while `## After the pull request` runs: in some repositories that step opens the pull request, or runs a measurement that takes most of an hour. So end it after your last push, comment, reply and resolved thread, after anything `## After the pull request` writes, and after you have unsubscribed and cancelled every check-in. A run that `## After the pull request` stops, because the heading is absent, ends its claim before it stops. A run that stands down for a resume comment ends it after its reply.
+
+- **With no pull request open**, release it: a repro that fails, a recorded question, nothing to fix. Edit it to `Night shift: claimed (<token>), released.`, so the next dispatch need not wait out the window.
+- **With a pull request open**, whether you opened it or resumed it, mark it `finished`. Edit it to `Night shift: claimed (<token>), finished at <head sha>.`, where the SHA is the pull request's head, read individually just before the edit. Without it, your claim and your own pushes and comments read as a live session for six hours after you have gone, and a morning review that falls inside that window cannot change the pull request. The claim comment's `updated_at` is the time the run finished.
+
+### What a finished claim covers
+
+A `finished` claim is not live. **The most recently finished one**, by its `updated_at`, also covers the activity that came before it, so the table above does not count it:
+
+- **A push is covered while the pull request's head is the SHA the claim names.** Compare SHAs, never commit dates: a commit can be dated well before it is pushed. A head moved only by a host restack is not a new push, so it is still covered: the timeline shows `automatic_base_change_succeeded` and then `head_ref_force_pushed` after the lower layer merged, and that event names the head as it is now, the test `night-shift-review`'s `merging.md` applies in step 0.
+- **A comment or review is covered when it was created at or before the claim's `updated_at`.**
+
+Anything it does not cover counts as the table says: a push that moved the head off that SHA, or a comment or review created after the finish. So do another run's live claim and a check run in progress, whatever any `finished` claim says. A run that dies writes no `finished`, so its claim and its activity count for six hours, as they always have. A claim with no `finished` on it, including one posted before this rule existed, reads exactly as the table reads it.
 
 Then copy this checklist and work it:
 
@@ -93,10 +105,10 @@ Task Progress:
 - [ ] Confirm CI ran on this layer, by its `event`
 - [ ] One review round, then stop
 - [ ] Record the outcome, whatever it was
-- [ ] If you stopped with no pull request, release your claim
 - [ ] Close the Night Shift Log console, before anything that can stop the run
 - [ ] If the log was unreachable, send a push notification before stopping
 - [ ] Run the config's `## After the pull request`
+- [ ] With nothing left to write, no subscription and no check-in, end your claim: `finished` at the head if your pull request is open, `released` if not
 ```
 
 The container may hand you a working tree whose `origin/*` refs are older than the tree itself. Run `git fetch origin` before you read any remote ref, and never conclude that a branch or a file is missing from a ref you have not just fetched.
@@ -183,9 +195,9 @@ The label swap moves the issue out of the queue, so the next sweep will not pick
 
 A review comment is a claim, not a verdict. Verify it against the repository before you act on it, and check that your `origin/*` refs are current before you agree that something a reviewer named is missing. Reply with what you found either way.
 
-**Stop when CI is green on the current head and that one review round is complete**, either because the reviewer left no suggested changes or because you have addressed all of them. Then unsubscribe. Do not cycle into further rounds. Until both conditions hold, schedule a check-in before ending a turn, and re-arm it each time.
+**Stop when CI is green on the current head and that one review round is complete**, either because the reviewer left no suggested changes or because you have addressed all of them. Then unsubscribe and cancel your check-ins, and end your claim once the run has nothing left to write, as *Claim the issue before any other work* says. Do not cycle into further rounds. Until both conditions hold, schedule a check-in before ending a turn, and re-arm it each time.
 
-**A resume comment means stand down.** A later dispatch that reads your pull request as stopped says so on it, naming the acceptance it found unmet. One posted after your last push means that session now owns the branch: reply once that you are standing down, unsubscribe, and stop. Two sessions pushing to one branch is the failure the duplicate check exists to prevent, and yielding to the newer one always terminates, because it only resumed after you had gone quiet.
+**A resume comment means stand down.** A later dispatch that reads your pull request as stopped says so on it, naming the acceptance it found unmet. One posted after your last push means that session now owns the branch: reply once that you are standing down, unsubscribe, cancel your check-ins, mark your claim `finished`, and stop. Two sessions pushing to one branch is the failure the duplicate check exists to prevent, and yielding to the newer one always terminates, because it only resumed after you had gone quiet.
 
 **Check-run events name a stale head.** An event can arrive for a commit the pull request has already moved past, so acting on the SHA in the event can declare green on a commit that is no longer current. Always re-read the pull request's own head before concluding anything about its state, and treat the event as a nudge to look rather than as a report of what is true.
 
@@ -195,7 +207,7 @@ A review comment is a claim, not a verdict. Verify it against the repository bef
 
 Every outcome goes in the Night Shift Log, including "nothing to fix", and **every run closes the console it opened**, including one that stopped before it got here. Read **[night-shift-log.md](night-shift-log.md)**.
 
-Only then run the config's `## After the pull request`. A value of `none` means there is nothing to do; an absent heading means stop. **The close comes first because that stop is real**: a run that reaches an absent heading ends there, and a console it has not closed by then is one it never closes.
+Only then run the config's `## After the pull request`. A value of `none` means there is nothing to do; an absent heading means stop. **The close comes first because that stop is real**: a run that reaches an absent heading ends there, and a console it has not closed by then is one it never closes. End your claim before you stop there; otherwise end it after `## After the pull request` has written everything it writes.
 
 ---
 
