@@ -52,12 +52,15 @@ import {
  * direction needs `ProjectsUnknowns` — the row identity names every top-level
  * unknown, so a row determines its solution.
  *
- * `exactInverses` and `pinLabel` are exported so that a package can read
- * which fact types change a result, from the inverter the row stream uses
- * (#459). An inverse is not a specification to run on its own: `pinLabel`
- * starts with the prefix the parser reserves, on purpose, so it can never
- * collide with a declared label — so do not pass an inverse through
- * `validateSpecification` or the parser.
+ * `exactInverses`, `pinLabel` and `reorderInverse` are exported so that a
+ * package can read which fact types change a result, from the inverter the row
+ * stream uses (#459), and so that one that pins an unknown to a new fact
+ * itself can reorder the result to start at that pin, rather than reaching
+ * `reorderInverse` through a deep import of this module (#466). An inverse is
+ * not a specification to run on its own: `pinLabel` starts with the prefix the
+ * parser reserves, on purpose, so it can never collide with a declared
+ * label — so do not pass an inverse through `validateSpecification` or the
+ * parser.
  */
 
 /** The label an inverse gives the new fact. Reserved, so no specification declares it. */
