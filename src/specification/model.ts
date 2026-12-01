@@ -14,41 +14,145 @@ type PredecessorOf<T, R extends keyof T> =
         R :
     never;
 
+/**
+ * The fields of T that hold a string. The field that carries a content hash is
+ * one of these: a content-bearing fact always names its object, so the field is
+ * required rather than optional.
+ */
+type StringFieldOf<T, R extends keyof T> =
+    R extends any ?
+        T[R] extends string ? R & string :
+        never :
+    never;
+
+/**
+ * The fields of T that hold a string, including the optional ones. A metadata
+ * field is one of these, because the metadata of an object may be absent.
+ */
+type OptionalStringFieldOf<T, R extends keyof T> =
+    R extends any ?
+        T[R] extends string | undefined ? R & string :
+        never :
+    never;
+
+/**
+ * The kinds of metadata a content-bearing fact type can carry alongside the
+ * content hash. A kind is added here when the content storage requirements
+ * define one; a declaration names the field of the fact that holds it.
+ */
+export type ContentMetadataKind = "mediaType";
+
+/**
+ * The fields of a content-bearing fact type that carry the metadata of its
+ * object, by metadata kind.
+ */
+export type ContentMetadataFields = {
+    readonly [K in ContentMetadataKind]?: string;
+};
+
+/**
+ * What a fact type declares about the binary object its content hash names.
+ * Read it back from a model with {@link Model.contentDeclaration}.
+ */
+export interface ContentDeclaration {
+    /** The string-valued field of the fact that holds the content hash. */
+    readonly field: string;
+    /** The largest object this fact type admits, in bytes. At least 1. */
+    readonly maxBytes: number;
+    /** The media types this fact type admits, or undefined to admit any. */
+    readonly mediaTypes?: readonly string[];
+    /** The fields that carry the object's metadata, by metadata kind. */
+    readonly metadata?: ContentMetadataFields;
+}
+
+/**
+ * The content configuration of a fact type, as given to
+ * {@link FactOptions.content}.
+ */
+export interface ContentOptions<T> {
+    maxBytes: number;
+    mediaTypes?: string[];
+    metadata?: { readonly [K in ContentMetadataKind]?: OptionalStringFieldOf<T, keyof T> };
+}
+
+function freezeContentDeclaration(
+    field: string,
+    maxBytes: number,
+    mediaTypes: string[] | undefined,
+    metadata: ContentMetadataFields | undefined
+): ContentDeclaration {
+    const declaration: ContentDeclaration = {
+        field,
+        maxBytes,
+        ...(mediaTypes === undefined ? {} : { mediaTypes: Object.freeze([...mediaTypes]) }),
+        ...(metadata === undefined ? {} : { metadata: Object.freeze({ ...metadata }) })
+    };
+    return Object.freeze(declaration);
+}
+
 class FactOptions<T, TRoles extends keyof T> {
     constructor(
-        public factTypeByRole: RoleMap
+        public factTypeByRole: RoleMap,
+        public readonly factType: string,
+        public readonly contentDeclaration: ContentDeclaration | undefined = undefined
     ) { }
 
     predecessor<U extends TRoles>(role: U, predecessorConstructor: PredecessorConstructor<T[U]>): FactOptions<T, Exclude<TRoles, U>> {
         return new FactOptions<T, Exclude<TRoles, U>>({
             ...this.factTypeByRole,
             [role]: predecessorConstructor.Type
-        });
+        }, this.factType, this.contentDeclaration);
+    }
+
+    content<U extends StringFieldOf<T, keyof T>>(field: U, options: ContentOptions<T>): FactOptions<T, TRoles> {
+        if (this.contentDeclaration) {
+            throw new Error(
+                `The fact type "${this.factType}" already declares content in the field ` +
+                `"${this.contentDeclaration.field}". A fact type declares content at most once.`
+            );
+        }
+        if (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1) {
+            throw new Error(
+                `The content declaration of the fact type "${this.factType}" gives a maxBytes of ` +
+                `${options.maxBytes}. It must be a safe integer of at least 1. ` +
+                `A fact type that carries no content does not declare content.`
+            );
+        }
+        return new FactOptions<T, TRoles>(
+            this.factTypeByRole,
+            this.factType,
+            freezeContentDeclaration(field, options.maxBytes, options.mediaTypes, options.metadata)
+        );
     }
 }
 
 type FactTypeMap = { [factType: string]: RoleMap };
+type ContentDeclarationMap = { [factType: string]: ContentDeclaration };
 
 type ExtractFactConstructors<T> = T extends [ FactConstructor<infer First>, ...infer Rest ] ? [ First, ...ExtractFactConstructors<Rest> ] : [];
 
 export class ModelBuilder {
     constructor(
-        public readonly factTypeMap: FactTypeMap = {}
+        public readonly factTypeMap: FactTypeMap = {},
+        public readonly contentDeclarationMap: ContentDeclarationMap = {}
     ) { }
 
     type<T>(factConstructor: FactConstructor<T>, options?: (f: FactOptions<T, PredecessorOf<T, keyof T>>) => FactOptions<T, never>): ModelBuilder {
         if (options) {
-            const factOptions = options(new FactOptions<T, PredecessorOf<T, keyof T>>({}));
+            const factOptions = options(new FactOptions<T, PredecessorOf<T, keyof T>>({}, factConstructor.Type));
             return new ModelBuilder({
                 ...this.factTypeMap,
                 [factConstructor.Type]: factOptions.factTypeByRole
+            }, factOptions.contentDeclaration === undefined ? this.contentDeclarationMap : {
+                ...this.contentDeclarationMap,
+                [factConstructor.Type]: factOptions.contentDeclaration
             });
         }
         else {
             return new ModelBuilder({
                 ...this.factTypeMap,
                 [factConstructor.Type]: {}
-            });
+            }, this.contentDeclarationMap);
         }
     }
 
@@ -58,16 +162,26 @@ export class ModelBuilder {
 }
 
 export function buildModel(types: (b: ModelBuilder) => ModelBuilder): Model {
-    return new Model(types(new ModelBuilder()).factTypeMap);
+    const builder = types(new ModelBuilder());
+    return new Model(builder.factTypeMap, builder.contentDeclarationMap);
 }
 
 export class Model {
     constructor(
-        private readonly factTypeMap: FactTypeMap = {}
+        private readonly factTypeMap: FactTypeMap = {},
+        private readonly contentDeclarationMap: ContentDeclarationMap = {}
     ) { }
 
     given<T extends FactConstructor<unknown>[]>(...factConstructors: T) {
         return new Given<ExtractFactConstructors<T>>(factConstructors.map(c => c.Type), this.factTypeMap);
+    }
+
+    /**
+     * What the named fact type declares about the binary object its content
+     * hash names, or undefined if the type declares no content.
+     */
+    contentDeclaration(factType: string): ContentDeclaration | undefined {
+        return this.contentDeclarationMap[factType];
     }
 }
 
