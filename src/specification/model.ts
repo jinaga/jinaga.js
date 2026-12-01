@@ -181,7 +181,12 @@ export class Model {
      * hash names, or undefined if the type declares no content.
      */
     contentDeclaration(factType: string): ContentDeclaration | undefined {
-        return this.contentDeclarationMap[factType];
+        // The map is an ordinary object, so a name it inherits from
+        // Object.prototype -- "toString", "constructor" -- would otherwise come
+        // back as a function rather than as the absence this method promises.
+        return Object.prototype.hasOwnProperty.call(this.contentDeclarationMap, factType)
+            ? this.contentDeclarationMap[factType]
+            : undefined;
     }
 }
 

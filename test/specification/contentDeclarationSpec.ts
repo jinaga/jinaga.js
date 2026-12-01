@@ -116,6 +116,11 @@ describe("content declaration", () => {
         expect(model.contentDeclaration("NoSuchType")).toBeUndefined();
     });
 
+    it.each(["toString", "constructor", "hasOwnProperty", "valueOf", "__proto__"])(
+        "returns undefined for the inherited name %s", inherited => {
+            expect(model.contentDeclaration(inherited)).toBeUndefined();
+        });
+
     it("accepts a declaration that precedes the predecessors", () => {
         const earlyModel = buildModel(b => b
             .type(User)
@@ -226,8 +231,35 @@ describe("content declaration", () => {
         expect(() => {
             (declaration.mediaTypes as string[]).push("application/pdf");
         }).toThrow(TypeError);
+        expect(() => {
+            (declaration.metadata as { mediaType?: string }).mediaType = "contentHash";
+        }).toThrow(TypeError);
         expect(declaration.maxBytes).toBe(10 * 1024 * 1024);
         expect(declaration.mediaTypes).toEqual(["image/png", "image/jpeg"]);
+        expect(declaration.metadata).toEqual({ mediaType: "mediaType" });
+    });
+
+    it("leaves the media types and metadata the caller passed in writable", () => {
+        const mediaTypes = ["image/png"];
+        const metadata = { mediaType: "mediaType" as const };
+        const sharedModel = buildModel(b => b
+            .type(User)
+            .type(Folder, f => f
+                .predecessor("owner", User)
+            )
+            .type(Document, f => f
+                .predecessor("folder", Folder)
+                .content("contentHash", { maxBytes: 1, mediaTypes, metadata })
+            )
+        );
+        const declaration = sharedModel.contentDeclaration("Document") as ContentDeclaration;
+
+        // The declaration holds copies, so freezing it does not reach back into
+        // the caller's own objects.
+        mediaTypes.push("image/jpeg");
+        expect(Object.isFrozen(mediaTypes)).toBe(false);
+        expect(Object.isFrozen(metadata)).toBe(false);
+        expect(declaration.mediaTypes).toEqual(["image/png"]);
     });
 
     it("leaves the roles of a content-bearing type available to a specification", () => {
