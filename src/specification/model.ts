@@ -1,3 +1,4 @@
+import { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration } from "../content/contentDeclarations";
 import { hashSymbol } from "../fact/hydrate";
 import { describeSpecification } from "./description";
 import { CompositeProjection, Condition, ExistentialCondition, FactProjection, FieldProjection, HashProjection, Match, NamedComponentProjection, PathCondition, Projection, Role, Specification } from "./specification";
@@ -14,16 +15,85 @@ type PredecessorOf<T, R extends keyof T> =
         R :
     never;
 
+/**
+ * The required string-valued fields of T. A content-bearing fact names the
+ * object it carries, so the field that holds the content hash is one of these
+ * rather than an optional field.
+ */
+type StringFieldOf<T, R extends keyof T> =
+    R extends any ?
+        T[R] extends string ? R & string :
+        never :
+    never;
+
+/**
+ * The string-valued fields of T, the optional ones included. The media type of
+ * an object may be absent from the fact, so the field that carries it is one
+ * of these.
+ */
+type OptionalStringFieldOf<T, R extends keyof T> =
+    R extends any ?
+        T[R] extends string | undefined ? R & string :
+        never :
+    never;
+
+/**
+ * What a fact type declares about the binary object its content hash names, as
+ * given to {@link FactOptions.content}. The field that holds the hash is the
+ * method's first argument; these are the rest of the declaration.
+ */
+export interface ContentOptions<T> {
+    /** The largest object this fact type admits, in bytes. At least 1. */
+    maxBytes: number;
+    /** The media types this fact type admits. At least one. */
+    mediaTypes: readonly string[];
+    /** The field of the fact that carries the object's media type. */
+    mediaTypeField?: OptionalStringFieldOf<T, keyof T>;
+}
+
 class FactOptions<T, TRoles extends keyof T> {
     constructor(
-        public factTypeByRole: RoleMap
+        public factTypeByRole: RoleMap,
+        public readonly factType: string,
+        public readonly contentTypeDeclarations: ContentTypeDeclaration[] = []
     ) { }
 
     predecessor<U extends TRoles>(role: U, predecessorConstructor: PredecessorConstructor<T[U]>): FactOptions<T, Exclude<TRoles, U>> {
         return new FactOptions<T, Exclude<TRoles, U>>({
             ...this.factTypeByRole,
             [role]: predecessorConstructor.Type
-        });
+        }, this.factType, this.contentTypeDeclarations);
+    }
+
+    /**
+     * Declare that this fact type carries a binary object, named by the hash in
+     * the given field.
+     *
+     * This leaves the roles still to declare unchanged, so it can appear
+     * anywhere in the chain.
+     */
+    content<U extends StringFieldOf<T, keyof T>>(field: U, options: ContentOptions<T>): FactOptions<T, TRoles> {
+        const declaration: ContentDeclaration = options.mediaTypeField === undefined ?
+            {
+                hashField: field,
+                maxBytes: options.maxBytes,
+                mediaTypes: [ ...options.mediaTypes ]
+            } :
+            {
+                hashField: field,
+                maxBytes: options.maxBytes,
+                mediaTypes: [ ...options.mediaTypes ],
+                mediaTypeField: options.mediaTypeField
+            };
+        // ContentDeclarations states every rule that makes a declaration valid,
+        // including that one type declares content at most once. The builder
+        // reaches those rules through its constructor rather than repeating
+        // them, so each check exists once.
+        const declarations = new ContentDeclarations([
+            ...this.contentTypeDeclarations,
+            { type: this.factType, declaration }
+        ]).declarations;
+        return new FactOptions<T, TRoles>(this.factTypeByRole, this.factType, declarations);
     }
 }
 
@@ -33,22 +103,26 @@ type ExtractFactConstructors<T> = T extends [ FactConstructor<infer First>, ...i
 
 export class ModelBuilder {
     constructor(
-        public readonly factTypeMap: FactTypeMap = {}
+        public readonly factTypeMap: FactTypeMap = {},
+        public readonly contentTypeDeclarations: ContentTypeDeclaration[] = []
     ) { }
 
     type<T>(factConstructor: FactConstructor<T>, options?: (f: FactOptions<T, PredecessorOf<T, keyof T>>) => FactOptions<T, never>): ModelBuilder {
         if (options) {
-            const factOptions = options(new FactOptions<T, PredecessorOf<T, keyof T>>({}));
+            const factOptions = options(new FactOptions<T, PredecessorOf<T, keyof T>>({}, factConstructor.Type));
             return new ModelBuilder({
                 ...this.factTypeMap,
                 [factConstructor.Type]: factOptions.factTypeByRole
-            });
+            }, [
+                ...this.contentTypeDeclarations,
+                ...factOptions.contentTypeDeclarations
+            ]);
         }
         else {
             return new ModelBuilder({
                 ...this.factTypeMap,
                 [factConstructor.Type]: {}
-            });
+            }, this.contentTypeDeclarations);
         }
     }
 
@@ -58,12 +132,19 @@ export class ModelBuilder {
 }
 
 export function buildModel(types: (b: ModelBuilder) => ModelBuilder): Model {
-    return new Model(types(new ModelBuilder()).factTypeMap);
+    const builder = types(new ModelBuilder());
+    return new Model(builder.factTypeMap, new ContentDeclarations(builder.contentTypeDeclarations));
 }
 
 export class Model {
     constructor(
-        private readonly factTypeMap: FactTypeMap = {}
+        private readonly factTypeMap: FactTypeMap = {},
+        /**
+         * What this model's fact types declare about the binary objects their
+         * content hashes name. A model that declares no content carries an
+         * empty set.
+         */
+        public readonly contentDeclarations: ContentDeclarations = ContentDeclarations.empty
     ) { }
 
     given<T extends FactConstructor<unknown>[]>(...factConstructors: T) {
