@@ -105,6 +105,47 @@ describe("content declarations in a policy file", () => {
 `)).toThrow(/Photos\.Photo/);
     });
 
+    it("should refuse a keyword that runs into the text after it", () => {
+        // `mediaTypeField` is not the `mediaType` line. Matching a bare prefix
+        // read it as `mediaType` naming a field called `Field`, so the policy
+        // was accepted and written back with a meaning its author never gave it.
+        expect(() => RuleSet.loadFromDescription(
+`content {
+    Photos.Photo {
+        hash contentHash
+        maxBytes 10485760
+        mediaTypes "image/jpeg"
+        mediaTypeField
+    }
+}
+`)).toThrow();
+    });
+
+    it("should refuse a size that runs into the keyword before it", () => {
+        expect(() => RuleSet.loadFromDescription(
+`content {
+    Photos.Photo {
+        hash contentHash
+        maxBytes10485760
+        mediaTypes "image/jpeg"
+    }
+}
+`)).toThrow();
+    });
+
+    it("should refuse a second media type list", () => {
+        expect(() => RuleSet.loadFromDescription(
+`content {
+    Photos.Photo {
+        hash contentHash
+        maxBytes 10485760
+        mediaTypes "image/jpeg"
+        mediaTypes "image/png"
+    }
+}
+`)).toThrow();
+    });
+
     it("should refuse a type declared twice in one section", () => {
         expect(() => RuleSet.loadFromDescription(
 `content {
