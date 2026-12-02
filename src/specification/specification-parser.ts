@@ -1,4 +1,5 @@
 import { AuthorizationRuleAny, AuthorizationRuleNone, AuthorizationRules, AuthorizationRuleSpecification } from "../authorization/authorizationRules";
+import { ContentDeclarations, ContentTypeDeclaration } from "../content/contentDeclarations";
 import { DistributionRules } from "../distribution/distribution-rules";
 import { computeHash } from "../fact/hash";
 import { PurgeConditions } from "../purge/purgeConditions";
@@ -90,6 +91,49 @@ export class SpecificationParser {
             return result;
         }
         throw new Invalid("Expected type but found '" + this.previewText() + "'");
+    }
+
+    // `continues`, `consume` and `expect` compare a raw prefix, so `consume("mediaType")`
+    // also matches the start of `mediaTypeField`. These three require the keyword to end
+    // where it is written, so a malformed line is refused rather than read as a shorter
+    // keyword followed by a value.
+    private continuesKeyword(keyword: string): boolean {
+        if (!this.continues(keyword)) {
+            return false;
+        }
+        const next = this.input[this.offset + keyword.length];
+        return next === undefined || !/[a-zA-Z0-9_]/.test(next);
+    }
+
+    private consumeKeyword(keyword: string): boolean {
+        if (this.continuesKeyword(keyword)) {
+            this.offset += keyword.length;
+            this.skipWhitespace();
+            return true;
+        }
+        return false;
+    }
+
+    private expectKeyword(keyword: string) {
+        if (!this.consumeKeyword(keyword)) {
+            throw new Invalid(`Expected '${keyword}' but found '${this.previewText()}'`);
+        }
+    }
+
+    private parseInteger(): number {
+        const result = this.match(/^[+-]?\d+/);
+        if (result !== null) {
+            return parseInt(result, 10);
+        }
+        throw new Invalid("Expected integer but found '" + this.previewText() + "'");
+    }
+
+    private parseQuotedString(): string {
+        const result = this.match(/^"(?:[^"\\]|\\.)*"/);
+        if (result !== null) {
+            return JSON.parse(result) as string;
+        }
+        throw new Invalid("Expected quoted string but found '" + this.previewText() + "'");
     }
 
     parseLabel(): Label {
@@ -582,5 +626,43 @@ export class SpecificationParser {
         }
 
         return purgeConditions
+    }
+
+    parseContentDeclarations(): ContentDeclarations {
+        const declarations: ContentTypeDeclaration[] = [];
+
+        this.expectKeyword("content");
+        this.expect("{");
+        while (!this.consume("}")) {
+            const type = this.parseType();
+            this.expect("{");
+            this.expectKeyword("hash");
+            const hashField = this.parseIdentifier();
+            this.expectKeyword("maxBytes");
+            const maxBytes = this.parseInteger();
+            this.expectKeyword("mediaTypes");
+            // Zero media types is syntactically allowed so that
+            // ContentDeclarations is the one place that refuses it, with an
+            // error that names the type.
+            const mediaTypes: string[] = [];
+            if (this.continues("\"")) {
+                mediaTypes.push(this.parseQuotedString());
+                while (this.consume(",")) {
+                    mediaTypes.push(this.parseQuotedString());
+                }
+            }
+            const mediaTypeField = this.consumeKeyword("mediaType") ?
+                this.parseIdentifier() :
+                undefined;
+            this.expect("}");
+            declarations.push({
+                type,
+                declaration: mediaTypeField === undefined ?
+                    { hashField, maxBytes, mediaTypes } :
+                    { hashField, maxBytes, mediaTypes, mediaTypeField }
+            });
+        }
+
+        return new ContentDeclarations(declarations);
     }
 }
