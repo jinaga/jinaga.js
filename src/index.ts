@@ -63,6 +63,7 @@ export { ObservableCollection } from './observer/observer';
 export { Subscriber } from './observer/subscriber';
 export { PurgeConditions } from './purge/purgeConditions';
 export { validatePurgeSpecification } from './purge/validate';
+export { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration } from './content/contentDeclarations';
 export { RuleSet } from './rules/RuleSet';
 export { Declaration } from './specification/declaration';
 export { describeDeclaration, describeSpecification } from './specification/description';

@@ -1,4 +1,5 @@
 import { AuthorizationRuleAny, AuthorizationRuleNone, AuthorizationRules, AuthorizationRuleSpecification } from "../authorization/authorizationRules";
+import { ContentDeclarations, ContentTypeDeclaration } from "../content/contentDeclarations";
 import { DistributionRules } from "../distribution/distribution-rules";
 import { computeHash } from "../fact/hash";
 import { PurgeConditions } from "../purge/purgeConditions";
@@ -90,6 +91,22 @@ export class SpecificationParser {
             return result;
         }
         throw new Invalid("Expected type but found '" + this.previewText() + "'");
+    }
+
+    private parseInteger(): number {
+        const result = this.match(/^[+-]?\d+/);
+        if (result !== null) {
+            return parseInt(result, 10);
+        }
+        throw new Invalid("Expected integer but found '" + this.previewText() + "'");
+    }
+
+    private parseQuotedString(): string {
+        const result = this.match(/^"(?:[^"\\]|\\.)*"/);
+        if (result !== null) {
+            return JSON.parse(result) as string;
+        }
+        throw new Invalid("Expected quoted string but found '" + this.previewText() + "'");
     }
 
     parseLabel(): Label {
@@ -582,5 +599,43 @@ export class SpecificationParser {
         }
 
         return purgeConditions
+    }
+
+    parseContentDeclarations(): ContentDeclarations {
+        const declarations: ContentTypeDeclaration[] = [];
+
+        this.expect("content");
+        this.expect("{");
+        while (!this.consume("}")) {
+            const type = this.parseType();
+            this.expect("{");
+            this.expect("hash");
+            const hashField = this.parseIdentifier();
+            this.expect("maxBytes");
+            const maxBytes = this.parseInteger();
+            this.expect("mediaTypes");
+            // Zero media types is syntactically allowed so that
+            // ContentDeclarations is the one place that refuses it, with an
+            // error that names the type.
+            const mediaTypes: string[] = [];
+            if (this.continues("\"")) {
+                mediaTypes.push(this.parseQuotedString());
+                while (this.consume(",")) {
+                    mediaTypes.push(this.parseQuotedString());
+                }
+            }
+            const mediaTypeField = this.consume("mediaType") ?
+                this.parseIdentifier() :
+                undefined;
+            this.expect("}");
+            declarations.push({
+                type,
+                declaration: mediaTypeField === undefined ?
+                    { hashField, maxBytes, mediaTypes } :
+                    { hashField, maxBytes, mediaTypes, mediaTypeField }
+            });
+        }
+
+        return new ContentDeclarations(declarations);
     }
 }
