@@ -1,6 +1,6 @@
 import { HttpError } from "../http/errors";
 import { Network } from "../managers/NetworkManager";
-import { Storage, FactEnvelope, FactReference, saveAndNotify } from "../storage";
+import { Storage, FactEnvelope, FactReference, saveAndNotify, takeBookmark } from "../storage";
 import { Trace } from "../util/trace";
 
 export class Subscriber {
@@ -90,11 +90,10 @@ export class Subscriber {
         await this.store.saveBookmark(this.feed, nextBookmark);
         this.bookmark = nextBookmark;
       } else {
-        // Treat empty-reference responses as bookmark advance from WS graph transport
-        if (nextBookmark && nextBookmark !== this.bookmark) {
-          await this.store.saveBookmark(this.feed, nextBookmark);
-          this.bookmark = nextBookmark;
-        }
+        // Treat empty-reference responses as bookmark advance from WS graph
+        // transport, by the rule `takeBookmark` states for every transport
+        // path (issue #482).
+        this.bookmark = await takeBookmark(this.store, this.feed, this.bookmark, nextBookmark);
       }
       if (!this.resolved) {
         this.resolved = true;

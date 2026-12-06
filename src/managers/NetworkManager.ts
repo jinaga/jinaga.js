@@ -5,7 +5,7 @@ import { describeDeclaration, describeSpecification } from "../specification/des
 import { buildFeeds } from "../specification/feed-builder";
 import { FeedCache } from "../specification/feed-cache";
 import { Specification, reduceSpecification } from "../specification/specification";
-import { FactEnvelope, FactReference, ReferencesByName, Storage, factReferenceEquals, saveAndNotify } from "../storage";
+import { FactEnvelope, FactReference, ReferencesByName, Storage, factReferenceEquals, saveAndNotify, takeBookmark } from "../storage";
 import { computeStringHash } from "../util/encoding";
 import { FeedTimeoutError, ValidationError } from "../util/errors";
 import { TIMED_OUT, withTimeout } from "../util/promise";
@@ -716,6 +716,12 @@ export class NetworkManager {
                     const { references: factReferences, bookmark: nextBookmark } = await this.network.fetchFeed(feed, bookmark);
 
                     if (factReferences.length === 0) {
+                        // The peer has looked as far as `nextBookmark` and found
+                        // nothing more for this feed, so keep that position: the
+                        // next fetch starts there rather than walking the feed
+                        // from the last tuple again (issue #482). `takeBookmark`
+                        // is the rule the stream path applies too.
+                        bookmark = await takeBookmark(this.store, feed, bookmark, nextBookmark);
                         break;
                     }
 

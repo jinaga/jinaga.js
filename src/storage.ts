@@ -214,3 +214,35 @@ export async function saveAndNotify(
     }
     return added;
 }
+
+/**
+ * Take the bookmark a response carries for a feed, by the one rule every
+ * transport path shares (issue #482): a response's bookmark replaces the held
+ * one when it is non-empty and differs from it.
+ *
+ * A bookmark is a cursor into the answering peer's history for one feed, and
+ * is opaque here, so this compares bookmarks only for equality. A peer is
+ * entitled to answer a page that carries no references with a later position:
+ * it has looked that far and found nothing for this feed, and a reader that
+ * keeps that position reads from there next time instead of walking the feed
+ * again. A response that repeats the held bookmark, or carries none, says
+ * nothing new, so the stored one stands.
+ *
+ * Both the polling path (`NetworkManager.processFeed`) and the stream path
+ * (`Subscriber.connectToFeed`) derive their behavior from here, so a later
+ * change to the rule is one edit rather than one per path.
+ *
+ * @returns the bookmark to hold, saved to the store when it advanced.
+ */
+export async function takeBookmark(
+    store: Storage,
+    feed: string,
+    heldBookmark: string,
+    responseBookmark: string
+): Promise<string> {
+    if (responseBookmark && responseBookmark !== heldBookmark) {
+        await store.saveBookmark(feed, responseBookmark);
+        return responseBookmark;
+    }
+    return heldBookmark;
+}

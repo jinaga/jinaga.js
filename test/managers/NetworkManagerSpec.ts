@@ -102,6 +102,79 @@ describe("NetworkManager", () => {
         });
     });
 
+    describe("bookmark from an empty page (issue #482)", () => {
+        // A network that records the bookmark it was asked for on each fetch,
+        // and answers with whatever response the test configured.
+        class BookmarkNetwork implements Network {
+            public requestedBookmarks: string[] = [];
+            public response: FeedResponse = { references: [], bookmark: "" };
+
+            feeds(): Promise<FeedsResponse> {
+                return Promise.resolve({ feeds: ["feed1"] });
+            }
+            fetchFeed(feed: string, bookmark: string): Promise<FeedResponse> {
+                this.requestedBookmarks.push(bookmark);
+                return Promise.resolve(this.response);
+            }
+            streamFeed(): () => void {
+                return () => {};
+            }
+            load(): Promise<FactEnvelope[]> {
+                return Promise.resolve([]);
+            }
+            intersectForSubscribe(start: FactReference[], specification: Specification) {
+                return Promise.resolve([{ start, specification }]);
+            }
+        }
+
+        let bookmarkNetwork: BookmarkNetwork;
+        let bookmarkManager: NetworkManager;
+
+        beforeEach(() => {
+            bookmarkNetwork = new BookmarkNetwork();
+            bookmarkManager = new NetworkManager(bookmarkNetwork, store, async () => {});
+        });
+
+        it("stores a new bookmark that arrives with no references, and sends it on the next fetch", async () => {
+            bookmarkNetwork.response = { references: [], bookmark: "5" };
+
+            await bookmarkManager.fetch([], spec);
+
+            expect(await store.loadBookmark("feed1")).toEqual("5");
+
+            await bookmarkManager.fetch([], spec);
+
+            expect(bookmarkNetwork.requestedBookmarks).toEqual(["", "5"]);
+        });
+
+        it("leaves the stored bookmark as it was when an empty page repeats it", async () => {
+            await store.saveBookmark("feed1", "5");
+            bookmarkNetwork.response = { references: [], bookmark: "5" };
+
+            await bookmarkManager.fetch([], spec);
+
+            expect(await store.loadBookmark("feed1")).toEqual("5");
+            expect(bookmarkNetwork.requestedBookmarks).toEqual(["5"]);
+        });
+
+        it("leaves the stored bookmark as it was when an empty page carries an empty bookmark", async () => {
+            await store.saveBookmark("feed1", "5");
+            bookmarkNetwork.response = { references: [], bookmark: "" };
+
+            await bookmarkManager.fetch([], spec);
+
+            expect(await store.loadBookmark("feed1")).toEqual("5");
+        });
+
+        it("makes exactly one request for a feed that answers with no references", async () => {
+            bookmarkNetwork.response = { references: [], bookmark: "5" };
+
+            await bookmarkManager.fetch([], spec);
+
+            expect(bookmarkNetwork.requestedBookmarks).toEqual([""]);
+        });
+    });
+
     describe("transient fetch failure recovery", () => {
         it("should retry the network after a transient failure", async () => {
             // First fetch fails.
