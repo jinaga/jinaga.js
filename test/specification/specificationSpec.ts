@@ -100,6 +100,17 @@ describe("Specification parser", () => {
         );
     });
 
+    it("requires that each given be named once", () => {
+        expect(() => parseSpecification(`
+            (parent: MyApp.Parent, parent: MyApp.Parent) {
+                child: MyApp.Child [
+                    child->parent:MyApp.Parent = parent
+                ]
+            }`)).toThrow(
+            /The name 'parent' has already been used/
+        );
+    });
+
     it("requires that each label be unique", () => {
         expect(() => parseSpecification(`
             (parent: MyApp.Parent) {
