@@ -572,7 +572,7 @@ export class ObserverImpl<T> implements Observer<T> {
                 };
                 this.loadResolve = settleLoad;
                 try {
-                    // Phase 3 of j.subscribe trust release: intersect with any
+                    // A reader not yet authorized: intersect with any
                     // applicable distribution rule before installing listeners
                     // and reading. This way the spec returns empty until the
                     // authorizing fact arrives, at which point the existing
@@ -581,7 +581,9 @@ export class ObserverImpl<T> implements Observer<T> {
                     if (keepAlive) {
                         await this.applySubscribeIntersection();
                     }
-                    // Ensure listeners are added BEFORE any read/fetch to close T2–T3 window.
+                    // Add listeners BEFORE any read or fetch, so a fact saved
+                    // between the start of the subscription and its first read
+                    // is not missed.
                     if (!this.listenersAdded) {
                         this.addSpecificationListeners();
                     }

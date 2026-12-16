@@ -12,7 +12,7 @@ import { givenCandidateInverse } from "./recheck";
 
 /**
  * The feeds an intersected subscription holds, and how it gets them back once
- * a rule names its reader (jinaga-spec#93, #102).
+ * a rule names its reader.
  *
  * Intersection rewrites a subscription's specification so that, evaluated
  * locally, it yields nothing until a rule's user query names the reader. Those
@@ -20,15 +20,16 @@ import { givenCandidateInverse } from "./recheck";
  * intersected specification has feeds no rule covers, the lifted user query's
  * own among them, and they hold facts no rule shares with the reader. The
  * network is asked for the caller's own specification and givens, which it
- * decides by `Rule.covers` like any other request, and it refuses them until
+ * decides like any other request, and it refuses them until
  * the reader is named.
  *
  * A refusal does not end the subscription. It listens to the user query of
  * each rule that selected a branch, read with the givens the correspondence
  * assigns it, and asks again whenever a result naming the reader is gained or
- * lost, or one of those givens arrives. That is the wake-up jinaga-spec#102
- * states for a feed's stream; the lifted user query used to supply it, by
- * having its own feeds served unchecked.
+ * lost, or one of those givens arrives. Nothing else would tell it to ask
+ * again: the facts that authorize the reader are not in the feeds it asked
+ * for. The lifted user query used to supply that signal, by having its own
+ * feeds served unchecked.
  *
  * Once the network accepts, the feeds are held for the life of the
  * subscription, and every page of them is still decided by the network when it

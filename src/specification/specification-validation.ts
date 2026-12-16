@@ -100,13 +100,12 @@ export function wellFormedErrors(specification: Specification): string[] {
  * Report a name that more than one given declares
  * (jinaga-spec's `Specification.givensNamedOnce`).
  *
- * This is not part of {@link wellFormedErrors}: jinaga-spec's `WellFormed`
- * does not ask it, and its well-formedness vector `given-named-twice` expects
- * such a specification to be well formed. What asks it is binding a reader's
- * specification (`Specification.isFeedBindable`, which RR-1's `Proof.bound`
- * checks), because the rule side's theorem (`Policy.shares_bound`) assumes
- * each given is named once: with two givens of one name, which fact a match
- * joined to that name starts from depends on how givens are bound. Call it
+ * This is not part of {@link wellFormedErrors}: such a specification is well
+ * formed, and jinaga-spec's well-formedness vector `given-named-twice` says so.
+ * It is refused where a reader's specification is accepted for a read or a
+ * feed. With two givens of one name, which fact a match joined to that name
+ * starts from depends on how the givens are bound, so no distribution rule's
+ * guarantee about what it shares holds for that read. Call it
  * wherever a reader's specification enters. `SpecificationParser` refuses a
  * duplicate given as it reads; the fluent API names its givens `p1`, `p2`, ...
  * and cannot produce one.

@@ -43,10 +43,9 @@ export interface Network {
     load(factReferences: FactReference[]): Promise<FactEnvelope[]>;
 
     /**
-     * Phase 3 hook for j.subscribe authorization-as-spec. Returns one or more
-     * `(start, specification)` branches so that subscribing to an
-     * initially-forbidden feed succeeds and pushes results when an
-     * authorizing fact later arrives. Multiple branches express OR
+     * Lets a subscription to a specification the reader is not yet authorized
+     * to read succeed, and fill in once the authorizing fact arrives. Returns
+     * one or more `(start, specification)` branches. Multiple branches express OR
      * semantics across distribution rules. Implementations without
      * distribution rules should return the inputs unchanged in a single
      * branch.
@@ -55,8 +54,7 @@ export interface Network {
      * intersected branches still asks `feeds` for its own specification and
      * givens, which this network decides as it decides any other request; a
      * `ForbiddenError` then leaves the subscription waiting, and it asks again
-     * when a branch's `userQuery` gains or loses the reader
-     * (jinaga-spec#93, #102).
+     * when a branch's `userQuery` gains or loses the reader.
      */
     intersectForSubscribe?(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]>;
 }
@@ -88,7 +86,7 @@ export class NetworkNoOp implements Network {
  * The in-process replicator `JinagaTest` and in-process replicas use. Every
  * feed it answers passes `canDistributeToAll` for this reader, on the store as
  * it is when the request arrives, as a replicator's feed endpoint decides each
- * page by `Rule.covers` (jinaga-spec#93). A refusal is a `ForbiddenError`, the
+ * page. A refusal is a `ForbiddenError`, the
  * error a replicator's 403 raises over HTTP.
  *
  * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
