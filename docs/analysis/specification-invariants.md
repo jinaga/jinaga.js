@@ -393,21 +393,24 @@ Two disclosure channels, in increasing severity:
    The client does not merely infer that a deletion exists; it receives the
    `Post.Deleted` facts.
 
-*Enforcement, and a warning.* `skeletonContains` rejects this today via
-`isSubsetOf(target.facts, rule.facts)`: an `!E` contributes its witness to
-`skeleton.facts`, so the target has a fact the rule lacks. The rejection is
-therefore **correct but incidental** — it falls out of the fact-subset check
-rather than from a clause that names the reason. Anyone reading only
-`skeletonContains`'s comment ("The target must be at least as restrictive as the
-rule") may conclude that *more* restrictive is fine and relax the fact check.
-It is not fine. L7c is the reason.
+*Enforcement, and a warning.* The distribution engine rejects this by
+canonical form (jinaga-spec's `Rule.covers`, `src/distribution/canonical-form.ts`):
+a target feed is covered only by a rule feed of the same canonical form, and
+an `!E` the rule lacks gives the target a condition form the rule's feed does
+not have. Before #479 the engine compared skeletons, and the rejection fell
+out of a fact-subset check (`skeletonContains`, since removed) rather than from
+a clause that names the reason. The warning stands: a relaxation that admits a
+target *more* restrictive than a rule's feed is not fine. L7c is the reason.
 
 *The one sound relaxation.* Adding the condition discloses nothing if the client
 could already evaluate it locally — that is, if every fact and edge the
 condition introduces is already delivered by some feed of some rule the user is
 authorized for. That is a compositional question, evaluated across the union of
-authorized rules (`canAuthorizeByComposition`), not a property of the single
-near-miss rule. Any relaxation must be stated that way or not at all.
+authorized rules, not a property of the single near-miss rule. The engine
+answered it once (`canAuthorizeByComposition`); #479 removed that, because
+jinaga-spec covers a feed by one rule feed of equal canonical form and does
+not compose rules. Any relaxation must be stated that way, and proved in
+jinaga-spec first, or not at all.
 
 L7b is the **soundness** direction (no over-permission); L7a is the
 **completeness** direction (no false denial). `skeleton.ts` assigns
@@ -417,6 +420,10 @@ and `factsEqual`/`edgesEqual` compare those integers
 side condition that the two specifications are traversed in the same order.
 `skeletonIsProperSubset`'s own doc comment concedes the gap
 (`distribution-engine.ts:501-504`). **#242 is an L7a failure hypothesis.**
+Since #479 the engine no longer decides coverage by skeletons: it compares
+canonical forms, whose keys do not depend on traversal order (jinaga-spec's
+`mem_correspondences`), so L7a holds for coverage without the side condition.
+Skeletons remain in the near-miss diagnostic and in feed identity.
 
 ### L8 — Deterministic split
 `splitBeforeFirstSuccessor(S) = (head, tail)` must satisfy

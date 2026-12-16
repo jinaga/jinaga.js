@@ -5,13 +5,16 @@ import { Administrator, Competitor, Event, Finalist, Tenant, distribution, final
 // `test/vectors/models/intermediate-projection.ts`, which is also where
 // `npm run vectors` reads them from (#387).
 
-// Regression for issue #204: a distribution rule whose `.select()` projection
+// Issue #204 asked that a distribution rule whose `.select()` projection
 // traverses *through* an intermediate fact (without exposing it as its own
-// named component) should let an authorized user run a direct query for that
-// intermediate fact under JinagaTest. The real replicator delivers those
-// intermediate facts into the client's local store as a side effect of the
-// projection feed, so direct queries there succeed; JinagaTest must mirror it
-// without forcing the app to declare redundant flat rules.
+// named component) let an authorized user run a direct query for that
+// intermediate fact. The engine admitted such a sub-feed of a rule's feed
+// (`skeletonContains`). Distribution now follows jinaga-spec's canonical
+// forms (#479): a feed is covered only by a rule feed of its own canonical
+// form, never by one that contains it (jinaga-spec vector
+// `sub-feed-not-covered`, "Equality only"). The direct query for the
+// Finalist is a sub-feed of the rule's feed, so it is refused; the query for
+// the Competitor has the form of one of the rule's feeds, so it is admitted.
 
 describe("distribution rules with intermediate projection facts (issue #204)", () => {
   Trace.off();
@@ -33,10 +36,9 @@ describe("distribution rules with intermediate projection facts (issue #204)", (
     return JinagaTest.create({ model, user, initialState, distribution });
   }
 
-  it("authorizes a direct query for an intermediate fact of a projection rule", async () => {
+  it("refuses a direct query for an intermediate fact of a projection rule, a sub-feed of the rule's feed", async () => {
     const j = loggedIn(adminUser);
-    const results = await j.query(finalistsOfEvent, event);
-    expect(results).toHaveLength(1);
+    await expect(j.query(finalistsOfEvent, event)).rejects.toThrow("Not authorized");
   });
 
   it("authorizes a direct query for a deeper intermediate fact (Competitor)", async () => {
@@ -66,9 +68,9 @@ describe("distribution rules with intermediate projection facts (issue #204)", (
   });
 
   // The same DistributionEngine backs the real replicator (jinaga-server),
-  // which constructs it with isTest=false. Assert the relaxation applies there
-  // too, so a passing JinagaTest predicts the replicator's behavior.
-  it("authorizes the intermediate feed through the replicator engine (isTest=false)", async () => {
+  // which constructs it with isTest=false. Assert it refuses there too, so a
+  // JinagaTest run predicts the replicator's behavior.
+  it("refuses the intermediate feed through the replicator engine (isTest=false)", async () => {
     const store = await storeWith(tenantUser, tenant, adminUser, administrator, event, competitor, finalist);
     const engine = new DistributionEngine(distribution(new DistributionRules([])), store, false);
 
@@ -79,7 +81,7 @@ describe("distribution rules with intermediate projection facts (issue #204)", (
     const namedStart = namedStartFor(specification, factReference(event));
 
     const result = await engine.canDistributeToAll(feeds, namedStart, factReference(adminUser));
-    expect(result.type).toBe("success");
+    expect(result.type).toBe("failure");
   });
 });
 

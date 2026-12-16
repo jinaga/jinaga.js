@@ -21,15 +21,19 @@ describe("distribution rules", () => {
     await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
   });
 
-  it("should permit public access to publications", async () => {
+  // No rule feed has the form of this feed: the published-posts rule's feed
+  // holds the post as a fact of its own, where this one reaches the blog by a
+  // path of two roles. A feed is covered only by a rule feed of its own
+  // canonical form (#479); jinaga-spec's reference fact reader refuses this
+  // read (`distributes` false).
+  it("should refuse public access to publications", async () => {
     const specification = model.given(Blog).match((blog, facts) =>
       facts.ofType(Publish)
         .join(publish => publish.post.blog, blog)
     );
 
     const j = givenLoggedIn(undefined);
-    const result = await j.query(specification, blog);
-    expect(result).toHaveLength(0);
+    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
   });
 
   it("should permit public access to published posts", async () => {
@@ -67,15 +71,19 @@ describe("distribution rules", () => {
     await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
   });
 
-  it("should permit reader to access publications", async () => {
+  // No rule feed has the form of this feed: the published-posts rule's feed
+  // holds the post as a fact of its own, where this one reaches the blog by a
+  // path of two roles. A feed is covered only by a rule feed of its own
+  // canonical form (#479); jinaga-spec's reference fact reader refuses this
+  // read (`distributes` false).
+  it("should refuse the reader access to publications", async () => {
     const specification = model.given(Blog).match((blog, facts) =>
       facts.ofType(Publish)
         .join(publish => publish.post.blog, blog)
     );
 
     const j = givenLoggedIn(reader);
-    const result = await j.query(specification, blog);
-    expect(result).toHaveLength(0);
+    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
   });
 
   it("should permit reader to access published posts", async () => {

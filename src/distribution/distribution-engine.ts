@@ -2,11 +2,11 @@ import { User } from "../model/user";
 import { describeSpecification } from "../specification/description";
 import { computeFeedHash } from "../specification/feed-cache";
 import { buildFeeds } from "../specification/feed-builder";
-import { EdgeDescription, FactDescription, InputDescription, NotExistsConditionDescription, Skeleton, skeletonOfSpecification } from "../specification/skeleton";
+import { EdgeDescription, FactDescription, NotExistsConditionDescription, Skeleton, skeletonOfSpecification } from "../specification/skeleton";
 import { Specification, isPathCondition, specificationIsIdentity } from "../specification/specification";
 import { intersectSpecificationWithDistributionRule } from "../specification/specification-intersection";
 import { FactReference, ReferencesByName, Storage, factReferenceEquals } from "../storage";
-import { canAuthorizeByComposition } from "./distribution-composition";
+import { Prepared, assignment, correspondencesOf, prepare } from "./canonical-form";
 import { DistributionRules } from "./distribution-rules";
 
 export interface DistributionIntersectionBranch {
@@ -247,32 +247,21 @@ export class DistributionEngine {
   }
 
   private async canDistributeTo(targetFeed: Specification, namedStart: ReferencesByName, user: FactReference | null): Promise<PerFeedResult> {
-    const start = targetFeed.given.map(g => namedStart[g.label.name]);
-    const targetSkeleton = skeletonOfSpecification(targetFeed);
+    const targetGivens = new Map<string, FactReference>(targetFeed.given.map(g => [g.label.name, namedStart[g.label.name]]));
+    const target = prepare(targetFeed);
     const reasons: string[] = [];
     for (const rule of this.distributionRules.rules) {
       for (const ruleFeed of rule.feeds) {
-        const ruleSkeleton = skeletonOfSpecification(ruleFeed);
-        // A rule's feed authorizes its own shape exactly, and also any feed
-        // whose shape is a connected sub-portion of the rule feed (rooted at
-        // the same inputs) — e.g. a direct query for an intermediate fact that
-        // the rule only traverses through on its way to a projected leaf
-        // (`Event -> Finalist` covered by a rule that projects
-        // `Event -> Finalist -> Competitor -> CompetitorName`). `skeletonContains`
-        // only admits sub-feeds whose every output fact the rule already
-        // delivers (see its soundness argument), so this grants no data beyond
-        // what the rule authorizes. This engine backs both JinagaTest and the
-        // real replicator (jinaga-server), so they stay in lock-step. See #204.
-        //
-        // The shape match depends only on the two skeletons, not on the
-        // permutation, so evaluate it once and skip the feed before enumerating
-        // permutations (which can be many when givens share a type).
-        if (!skeletonsEqual(ruleSkeleton, targetSkeleton) &&
-            !skeletonContains(ruleSkeleton, targetSkeleton)) {
-          continue;
-        }
-        const permutations = permutationsOf(start, ruleSkeleton, targetSkeleton);
-        for (const permutation of permutations) {
+        // A rule's feed covers the target when the two have one canonical
+        // form (jinaga-spec's `Rule.covers`): the same facts, related by the
+        // same path conditions and existential conditions, with the same
+        // facts in the tuple, whatever the labels are called and in whatever
+        // order the matches and conditions are written. Each correspondence
+        // fixes which of the target's givens each of the rule's givens takes.
+        // The user query is run under those assignments only: every one the
+        // form's symmetries relate, and never another assignment of givens
+        // of the same type (#477).
+        for (const gamma of correspondencesOf(target, preparedFeed(ruleFeed))) {
           // If this rule applies to any user, then we can distribute.
           if (rule.user === null) {
             return {
@@ -287,6 +276,17 @@ export class DistributionEngine {
             }
           }
           else {
+            // The user query takes the share specification's givens, by
+            // name. A rule feed that does not use one of them leaves it
+            // unbound, and an unbound user query names nobody (jinaga-spec's
+            // `Rule.userProof`).
+            const ruleAssignment = assignment(gamma, targetGivens);
+            if (!rule.specification.given.every(g => ruleAssignment.has(g.label.name))) {
+              reasons.push(`The feed does not bind every given of ${describeSpecification(rule.user, 0)}`);
+              continue;
+            }
+            const givens = rule.specification.given.map(g => ruleAssignment.get(g.label.name)!);
+
             // The projection must be a singular label.
             if (rule.user.projection.type !== 'fact') {
               throw new Error('The projection must be a singular label.');
@@ -295,7 +295,7 @@ export class DistributionEngine {
 
             // If the user specification is deterministic, then pick the labeled given.
             if (specificationIsIdentity(rule.user)) {
-              const userReference = executeDeterministicSpecification(rule.user, label, permutation);
+              const userReference = executeDeterministicSpecification(rule.user, label, givens);
               // If the user matches the given, then we can distribute to the user.
               const authorized = factReferenceEquals(user)(userReference);
               if (authorized) {
@@ -316,7 +316,7 @@ export class DistributionEngine {
             }
             else {
               // Find the set of users to whom we can distribute this feed.
-              const users = await this.store.read(permutation, rule.user);
+              const users = await this.store.read(givens, rule.user);
               const results = users.map(user => user.tuple[label])
 
               // If any of the results match the user, then we can distribute to the user.
@@ -342,13 +342,11 @@ export class DistributionEngine {
       }
     }
 
-    // No single rule matched the target feed (or the user did not satisfy
-    // the matching rules). Try compositional authorization: if the target
-    // can be covered by a sequence of rules that each authorize the user,
-    // then the target is authorized.
-    if (await canAuthorizeByComposition(targetFeed, namedStart, user, this.distributionRules, this.store)) {
-      return { type: 'success' };
-    }
+    // No rule feed has the target's canonical form, or no rule that has one
+    // names the user. A feed is not covered by composing several rules: the
+    // rules' feeds that would cover parts of it can hold together what no
+    // one rule shares (jinaga-spec vectors `alias-beside-members` and
+    // `dropped-identity`).
 
     if (reasons.length === 0) {
       // No rule's shape matched the target at all. Run the diagnostic-only
@@ -356,7 +354,7 @@ export class DistributionEngine {
       // some rule's facts, edges, and not-exists conditions, plus structure the
       // rule lacks? If so, name the structure — that is what the developer has
       // to add to the rule.
-      const nearMiss = findNearMissRule(targetSkeleton, this.distributionRules);
+      const nearMiss = findNearMissRule(skeletonOfSpecification(targetFeed), this.distributionRules);
       if (nearMiss !== null) {
         return {
           type: 'failure',
@@ -430,11 +428,10 @@ export class DistributionEngine {
    * proceed as-is, or do we need to compose the spec with distribution
    * rules so it filters by an authorizing fact that hasn't arrived yet?
    *
-   * - If the user is already authorized (single rule or compositional
-   *   fallback), returns one passthrough branch with the original
-   *   spec/start — no work to do.
-   * - If one or more rules' share-specs match the target spec by skeleton
-   *   but the user doesn't currently satisfy any user-spec, returns one
+   * - If the user is already authorized, returns one passthrough branch
+   *   with the original spec/start — no work to do.
+   * - If one or more rules' share-specs match the target spec by canonical
+   *   form but the user doesn't currently satisfy any user-spec, returns one
    *   intersected branch *per* matching rule. The observer subscribes to
    *   all branches in parallel; a row is delivered when any branch's auth
    *   pattern fires (OR semantics).
@@ -459,10 +456,11 @@ export class DistributionEngine {
       return { branches: [{ start, specification }], intersected: false };
     }
 
-    // The user isn't authorized via any single rule or via composition. See
-    // which rules' share-specs apply to the user's spec (same shape by
-    // skeleton) and have non-null user-specs — those are the rules whose
-    // auth conditions become OR-branches.
+    // The user isn't authorized by any rule. See
+    // which rules' share-specs apply to the user's spec (one canonical
+    // form) and have non-null user-specs — those are the rules whose
+    // auth conditions, bound to the spec's givens by each correspondence,
+    // become OR-branches.
     const matchingRules = findRulesForIntersection(specification, this.distributionRules, targetFeeds);
     if (matchingRules.length === 0) {
       return { branches: [{ start, specification }], intersected: false };
@@ -479,153 +477,128 @@ export class DistributionEngine {
     const userRef: FactReference = user
       ? { type: user.type, hash: user.hash }
       : { type: User.Type, hash: "" };
-    const branches: DistributionIntersectionBranch[] = matchingRules.map(ruleUserSpec => ({
+    const branches: DistributionIntersectionBranch[] = matchingRules.map(({ user: ruleUserSpec, givenMapping }) => ({
       start: [...start, userRef],
-      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec)
+      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec, givenMapping)
     }));
     return { branches, intersected: true };
   }
 }
 
 /**
- * Find every rule whose share-specification matches the target spec by
- * skeleton and whose user-spec has compatible given types. Returns the
- * rule user-specs in declaration order; an empty array means no rule is
- * applicable. Multiple matches express OR semantics: any one of the
- * returned user-specs being satisfied authorizes the subscriber.
+ * Each rule feed's canonical form, summary and keys, prepared the first time
+ * the feed is compared and kept while the feed lives. A rule's feeds do not
+ * change once `DistributionRules` builds them.
+ */
+const preparedFeeds = new WeakMap<Specification, Prepared>();
+
+function preparedFeed(ruleFeed: Specification): Prepared {
+  let prepared = preparedFeeds.get(ruleFeed);
+  if (prepared === undefined) {
+    prepared = prepare(ruleFeed);
+    preparedFeeds.set(ruleFeed, prepared);
+  }
+  return prepared;
+}
+
+/**
+ * A rule's user specification, and the given of the target specification
+ * that each of its givens takes.
+ */
+interface RuleIntersection {
+  user: Specification;
+  givenMapping: Record<string, string>;
+}
+
+/**
+ * Find every rule that covers each of the target's feeds under one mapping of
+ * givens. A correspondence of a target feed's canonical form with a rule
+ * feed's pairs the target's givens with the rule's, whatever either is
+ * called, so the rule's user specification takes the target's givens through
+ * it (`Rule.covers`), never by name or by position. A mapping is returned
+ * only when every one of the target's feeds has a correspondence with some
+ * feed of the rule that gives the rule's givens exactly those givens of the
+ * target: the intersected specification gates all of the target's feeds by
+ * one user query, so it must be the user query that names the reader for
+ * each of them. A target with a feed that the rule does not cover, or covers
+ * only under another mapping, is a read jinaga-spec refuses (a replicator
+ * serves only feeds a rule covers for the reader, jinaga-spec#93), so it is
+ * not intersected with that rule.
  *
- * The observer subscribes to one intersected branch per returned rule and
- * deduplicates results across branches, so picking up multiple rules here
- * is the path that lets a user authorized by *any* of them see the feed
- * once the corresponding auth fact arrives.
+ * A correspondence that leaves one of the rule's givens without a given of
+ * the target names nobody, as it does in `canDistributeTo`, so it gives no
+ * mapping.
+ *
+ * Returns one entry per rule and mapping, in declaration order; an empty
+ * array means no rule is applicable. Multiple matches express OR semantics:
+ * any one of the returned user-specs being satisfied authorizes the
+ * subscriber. The observer subscribes to one intersected branch per returned
+ * entry and deduplicates results across branches.
  */
 function findRulesForIntersection(
   specification: Specification,
   distributionRules: DistributionRules,
   targetFeeds: Specification[]
-): Specification[] {
-  const targetSkeletons = targetFeeds.map(f => skeletonOfSpecification(f));
-  const matches: Specification[] = [];
+): RuleIntersection[] {
+  const typeOfGiven = new Map(specification.given.map(g => [g.label.name, g.label.type]));
+  const targets = targetFeeds.map(prepare);
+  const matches: RuleIntersection[] = [];
+  if (targets.length === 0) return matches;
   for (const rule of distributionRules.rules) {
-    if (rule.user === null) continue;
-    for (const ruleFeed of rule.feeds) {
-      const ruleSkeleton = skeletonOfSpecification(ruleFeed);
-      if (!targetSkeletons.some(ts => skeletonsEqual(ruleSkeleton, ts))) continue;
-      // The intersection algorithm requires the rule's user-spec and the
-      // target spec to share given counts and types.
-      if (rule.user.given.length !== specification.given.length) continue;
-      const typesAlign = rule.user.given.every((g, i) =>
-        g.label.type === specification.given[i].label.type
-      );
-      if (!typesAlign) continue;
-      matches.push(rule.user);
-      break; // One match per rule is enough.
+    const user = rule.user;
+    if (user === null) continue;
+    if (user.given.length !== rule.specification.given.length) continue;
+    // The mappings under which the rule covers each target feed, by key.
+    const mappingsOf = (target: Prepared): Map<string, Record<string, string>> => {
+      const mappings = new Map<string, Record<string, string>>();
+      for (const ruleFeed of rule.feeds) {
+        for (const gamma of correspondencesOf(target, preparedFeed(ruleFeed))) {
+          // gamma pairs a target given with a rule given; read it backwards.
+          const targetOf = new Map<string, string>();
+          for (const [targetName, ruleName] of gamma) {
+            if (!targetOf.has(ruleName)) targetOf.set(ruleName, targetName);
+          }
+          const givenMapping: Record<string, string> = {};
+          const bound = rule.specification.given.every((g, i) => {
+            const targetName = targetOf.get(g.label.name);
+            if (targetName === undefined) return false;
+            if (typeOfGiven.get(targetName) !== user.given[i].label.type) return false;
+            givenMapping[user.given[i].label.name] = targetName;
+            return true;
+          });
+          if (!bound) continue;
+          const key = JSON.stringify(user.given.map(g => givenMapping[g.label.name]));
+          if (!mappings.has(key)) mappings.set(key, givenMapping);
+        }
+      }
+      return mappings;
+    };
+    let common = mappingsOf(targets[0]);
+    for (const target of targets.slice(1)) {
+      if (common.size === 0) break;
+      const covered = mappingsOf(target);
+      common = new Map(Array.from(common).filter(([key]) => covered.has(key)));
+    }
+    for (const givenMapping of common.values()) {
+      matches.push({ user, givenMapping });
     }
   }
   return matches;
 }
 
-function skeletonsEqual(ruleSkeleton: Skeleton, targetSkeleton: Skeleton): boolean {
-  // Compare the sets of facts.
-  if (!compareSets(ruleSkeleton.facts, targetSkeleton.facts, factsEqual)) {
-    return false;
-  }
-
-  // Do not compare the sets of inputs.
-  // The matching permutation has already been calculated.
-
-  // Compare the sets of edges.
-  if (!compareSets(ruleSkeleton.edges, targetSkeleton.edges, edgesEqual)) {
-    return false;
-  }
-
-  // Compare the sets of not-exists conditions.
-  if (!compareSets(ruleSkeleton.notExistsConditions, targetSkeleton.notExistsConditions, notExistsConditionsEqual)) {
-    return false;
-  }
-
-  // Do not compare the sets of outputs.
-  // They don't affect the rows that match the specification.
-
-  return true;
-}
-
-/**
- * True when `targetSkeleton` is a *sound* sub-feed of `ruleSkeleton`: the target
- * keeps a subset of the rule's facts and the rule delivers every fact the target
- * outputs, so authorizing the rule legitimately authorizes the target.
- *
- * `buildFeeds` assigns fact/edge indices by a deterministic walk outward from
- * the givens, so a target that is a prefix of the rule's traversal carries the
- * same indices and the existing index-based predicates line up. The caller has
- * already matched inputs via `permutationsOf`.
- *
- * Soundness hinges on *which* facts the target drops:
- *  - Dropping a fact reached by a **predecessor** join (e.g. the `Competitor` of
- *    a `Finalist`) is safe: every successor carries all its predecessors, so the
- *    rule delivers the same output set with or without that fact in the feed.
- *  - Dropping a fact reached by a **successor** join or existential (e.g. the
- *    `Publish` that a "published posts" rule requires of each `Post`) is NOT
- *    safe: that fact restricts the rule's output, and a target lacking it would
- *    see more than the rule grants.
- * So a dropped fact may only appear predecessor-ward of the kept facts: no rule
- * edge may run from a kept fact to a dropped successor.
- *
- * This lets an authorized user run a direct query for a fact a projection rule
- * only traverses through (issue #204), without declaring a redundant flat rule.
- * The same engine authorizes JinagaTest and the real replicator (jinaga-server),
- * so the relaxation applies uniformly to both.
- */
-function skeletonContains(ruleSkeleton: Skeleton, targetSkeleton: Skeleton): boolean {
-  // Every target fact must be a rule fact.
-  if (!isSubsetOf(targetSkeleton.facts, ruleSkeleton.facts, factsEqual)) {
-    return false;
-  }
-
-  const keptFactIndices = new Set(targetSkeleton.facts.map(f => f.factIndex));
-  const isKept = (factIndex: number) => keptFactIndices.has(factIndex);
-
-  // A rule edge leading (as a successor join) to a dropped fact is a restriction
-  // the target lacks, so the target is not covered. Only predecessor-ward facts
-  // (present for every successor) may be dropped.
-  for (const edge of ruleSkeleton.edges) {
-    if (!isKept(edge.successorFactIndex) && isKept(edge.predecessorFactIndex)) {
-      return false;
-    }
-  }
-
-  // The target must preserve exactly the rule's structure among the facts it
-  // keeps: every rule edge between two kept facts must be present, and the
-  // target may not introduce edges the rule lacks.
-  const ruleEdgesAmongKept = ruleSkeleton.edges.filter(e =>
-    isKept(e.predecessorFactIndex) && isKept(e.successorFactIndex));
-  if (!compareSets(targetSkeleton.edges, ruleEdgesAmongKept, edgesEqual)) {
-    return false;
-  }
-
-  // The target must be at least as restrictive as the rule: every not-exists
-  // condition the rule imposes must also appear in the target.
-  if (!isSubsetOf(ruleSkeleton.notExistsConditions, targetSkeleton.notExistsConditions, notExistsConditionsEqual)) {
-    return false;
-  }
-
-  return true;
-}
-
 /**
  * Diagnostic-only near-miss classification (W2, issue #207). Runs only when no
- * rule matched the target by shape (equal or sound sub-feed), so it is off the
- * hot path. Returns the first rule feed whose skeleton is a *proper subset* of
+ * rule's feed has the target's canonical form, so it is off the hot path. Returns the first rule feed whose skeleton is a *proper subset* of
  * the target skeleton — meaning the target keeps every fact, edge, and
  * not-exists condition of the rule and adds at least one positive fact, join,
  * or condition the rule lacks. That is the "spec is more restrictive than the
  * rule" signal; the engine is the only place it can originate because the
  * client does not hold the replicator's distribution rules.
  *
- * This is deliberately distinct from `skeletonContains`: that predicate refuses
- * to drop successor facts (it guards what the engine will *authorize*), whereas
- * here we are diagnosing a target that *adds* them, so we test plain structural
- * containment rather than sound-sub-feed containment.
+ * It authorizes nothing: a rule covers only a feed of its own canonical form
+ * (jinaga-spec vector `sub-feed-not-covered`), and this pass only names the
+ * structure a target adds to a rule it does not match. Skeletons number facts
+ * in walk order, so it can miss a near miss; it cannot admit a feed.
  */
 function findNearMissRule(targetSkeleton: Skeleton, distributionRules: DistributionRules): NearMiss | null {
   for (const rule of distributionRules.rules) {
@@ -767,47 +740,4 @@ function compareSets<T>(a: T[], b: T[], equals: (a: T, b: T) => boolean): boolea
     }
   }
   return true;
-}
-
-function permutationsOf(start: FactReference[], ruleSkeleton: Skeleton, targetSkeleton: Skeleton): FactReference[][] {
-  function permute(
-    ruleInputs: InputDescription[],
-    targetInputs: InputDescription[]
-  ): FactReference[][] {
-    // If there are no more rule inputs, then end the recursion.
-    // We have found one matching permutation.
-    if (ruleInputs.length === 0) {
-      return [[]];
-    }
-
-    const [ ruleInput, ...remainingRuleInputs ] = ruleInputs;
-    const ruleFact = ruleSkeleton.facts.find(f => f.factIndex === ruleInput.factIndex);
-    if (!ruleFact) {
-      throw new Error(`Rule fact index ${ruleInput.factIndex} was not found.`);
-    }
-    // Find all of the target inputs that match the first rule input.
-    return targetInputs.flatMap((targetInput, targetIndex) => {
-      const targetFact = targetSkeleton.facts.find(f => f.factIndex === targetInput.factIndex);
-      if (!targetFact) {
-        throw new Error(`Target fact index ${targetInput.factIndex} was not found.`);
-      }
-      if (targetFact.factType !== ruleFact.factType) {
-        return [];
-      }
-
-      // Remove the target input from the set of candidates.
-      const remainingTargetInputs = targetInputs.slice(0, targetIndex)
-        .concat(targetInputs.slice(targetIndex + 1));
-
-      // Recursively find all permutations of the remainder.
-      return permute(remainingRuleInputs, remainingTargetInputs)
-        .map(permutation => {
-          permutation[ruleInput.inputIndex] = start[targetInput.inputIndex];
-          return permutation;
-        });
-    });
-  }
-
-  const permutations = permute(ruleSkeleton.inputs, targetSkeleton.inputs);
-  return permutations;
 }
