@@ -102,9 +102,15 @@ export class WakingSubscription {
 
     /**
      * One pass over the subscription's feeds without holding them, as an
-     * observer's `refresh()` makes. A refusal yields no decisions.
+     * observer's `refresh()` makes. While waiting, a refusal yields no
+     * decisions. Once the network has accepted, a refusal means the reader
+     * lost access, and it is the caller's, as for an unintersected
+     * subscription.
      */
     async fetch(): Promise<FeedDecision[]> {
+        if (this.subscribed) {
+            return await this.factManager.fetch(this.start, this.specification);
+        }
         return await this.factManager.fetchUnlessRefused(this.start, this.specification) ?? [];
     }
 

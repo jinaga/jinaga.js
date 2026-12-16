@@ -403,6 +403,54 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             expect(errors).toHaveLength(1);
         });
 
+        it("reports a refused POST /feeds once the subscription was accepted", async () => {
+            // The first request accepts. A refused page drops the cached
+            // feeds, so the next refresh asks POST /feeds again, which now
+            // refuses: the reader lost access, which must not pass for waiting.
+            class LaterRefusingNetwork implements Network {
+                feedsCalls = 0;
+                async feeds(): Promise<FeedsResponse> {
+                    this.feedsCalls++;
+                    if (this.feedsCalls > 1) {
+                        throw new ForbiddenError("Not authorized: the feeds", null);
+                    }
+                    return { feeds: ["feed-one"] };
+                }
+                async fetchFeed(): Promise<FeedResponse> {
+                    throw new ForbiddenError("Not authorized: the page", null);
+                }
+                streamFeed(feed: string, bookmark: string, onResponse: (factReferences: FactReference[], nextBookmark: string) => Promise<void>): () => void {
+                    void onResponse([], bookmark);
+                    return () => { };
+                }
+                async load(): Promise<FactEnvelope[]> {
+                    return [];
+                }
+                async intersectForSubscribe(start: FactReference[], specification: Specification) {
+                    return [{ start, specification }, { start, specification }];
+                }
+            }
+            const network = new LaterRefusingNetwork();
+            const store = new MemoryStore();
+            const j = new Jinaga(new AuthenticationNoOp(), new FactManager(
+                new PassThroughFork(store), new ObservableSource(store), store, network, []),
+                new SyncStatusNotifier());
+            await j.fact(groupA);
+            const errors: string[] = [];
+            j.onError(message => errors.push(message));
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
+            try {
+                await observer.loaded();
+                await expect(observer.refresh()).rejects.toThrow(/the page/);
+                await expect(observer.refresh()).rejects.toThrow(/the feeds/);
+            }
+            finally {
+                observer.stop();
+            }
+            expect(network.feedsCalls).toBe(2);
+            expect(errors).toHaveLength(2);
+        });
+
         it("is still reported when no rule could ever name the reader", async () => {
             const { j } = await replica(alice, [alice, groupA, aliceInA, document, comment]);
             const errors: string[] = [];
