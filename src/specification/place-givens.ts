@@ -164,3 +164,37 @@ function liftGivens(specification: Specification): Specification {
 export function placeGivens(specification: Specification): Specification {
     return liftGivens(place(reduceGivenConditions(specification)));
 }
+
+/**
+ * The gate matches placement adds to a specification, each with the given it
+ * stands for. A gate is bound to its given, or to another gate, which stands
+ * for the same given. A message about the placed form reads a gate as its
+ * given, since the gate is a label the author never wrote.
+ */
+export function gatesOf(specification: Specification): Map<string, Label> {
+    const written = new Set([
+        ...specification.given.map(given => given.label.name),
+        ...labelsInMatches(specification.given.flatMap(given => given.conditions).flatMap(condition => condition.matches)),
+        ...labelsInMatches(specification.matches),
+        ...labelsInProjection(specification.projection)
+    ]);
+    const boundTo = new Map<string, string>();
+    for (const match of placeGivens(specification).matches) {
+        const first = match.conditions[0];
+        if (!written.has(match.unknown.name) && first !== undefined && isPathCondition(first)) {
+            boundTo.set(match.unknown.name, first.labelRight);
+        }
+    }
+    const gates = new Map<string, Label>();
+    for (const gate of boundTo.keys()) {
+        let label = gate;
+        while (boundTo.has(label)) {
+            label = boundTo.get(label)!;
+        }
+        const given = specification.given.find(g => g.label.name === label);
+        if (given) {
+            gates.set(gate, given.label);
+        }
+    }
+    return gates;
+}
