@@ -5,7 +5,7 @@ import { SpecificationOf } from "../specification/model";
 import { Specification } from "../specification/specification";
 import { skeletonOfSpecification } from "../specification/skeleton";
 import { SpecificationParser } from "../specification/specification-parser";
-import { validateSpecificationOrThrow } from "../specification/specification-validation";
+import { givenNameErrors, validateSpecificationOrThrow } from "../specification/specification-validation";
 
 interface DistributionRule {
   specification: Specification;
@@ -101,6 +101,7 @@ export class DistributionRules {
  */
 function buildFeedsOfRule(specification: Specification): Specification[] {
   validateSpecificationOrThrow(specification, "The specification of a distribution rule");
+  throwIfGivenNamedTwice(specification, "The specification of a distribution rule");
   const feeds = buildFeeds(specification);
   for (const feed of feeds) {
     try {
@@ -117,6 +118,7 @@ function buildFeedsOfRule(specification: Specification): Specification[] {
 function validatedUserSpecification(user: Specification | null): Specification | null {
   if (user) {
     validateSpecificationOrThrow(user, "The user specification of a distribution rule");
+    throwIfGivenNamedTwice(user, "The user specification of a distribution rule");
     // `DistributionEngine.canDistributeTo` reads the principal out of this
     // projection, and throws while distributing if it is anything else. A rule
     // that projects a composite could never authorize anyone, so refuse it here
@@ -131,4 +133,16 @@ function validatedUserSpecification(user: Specification | null): Specification |
 export function describeDistributionRules(rules: (r: DistributionRules) => DistributionRules): string {
   const distributionRules = rules(new DistributionRules([]));
   return distributionRules.saveToDescription();
+}
+/**
+ * Refuse a rule whose specification names a given twice. The parser refuses it
+ * in rule text; this covers a specification built by hand and passed to
+ * `combine`. The engine binds givens by name, so a second given of one name
+ * would silently replace the first.
+ */
+function throwIfGivenNamedTwice(specification: Specification, description: string): void {
+  const errors = givenNameErrors(specification);
+  if (errors.length > 0) {
+    throw new Error(`${description} is not valid. ${errors.join(" ")}\n${describeSpecification(specification, 1)}`);
+  }
 }

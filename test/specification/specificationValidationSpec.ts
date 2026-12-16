@@ -199,6 +199,17 @@ describe("rules that carry a specification", () => {
             .toThrow(/The specification of a distribution rule is not valid\. The match for 'workspace' has no path condition/);
     });
 
+    it("refuses to load a distribution rule whose specification names a given twice", () => {
+        const twice: Specification = {
+            ...parse(traversal),
+            given: [parse(traversal).given[0], parse(traversal).given[0]]
+        };
+        expect(() => DistributionRules.combine(DistributionRules.empty, twice, null))
+            .toThrow(/The specification of a distribution rule is not valid\. The name '.*' has already been used\./);
+        expect(() => DistributionRules.combine(DistributionRules.empty, parse(traversal), twice))
+            .toThrow(/The user specification of a distribution rule is not valid\. The name '.*' has already been used\./);
+    });
+
     it("refuses to load a distribution rule whose user specification cannot be built", () => {
         expect(() => DistributionRules.combine(DistributionRules.empty, parse(traversal), unbuildableSpecification))
             .toThrow(/The user specification of a distribution rule is not valid/);
