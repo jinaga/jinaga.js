@@ -334,11 +334,10 @@ describe("inverse candidates", () => {
         // jinaga-spec's two given-condition vectors, whose `expected.reduced`
         // these are.
         //
-        // Since jinaga-spec#165 (T18, "fix A") the later matches name the new
-        // match, the gate, where they named the given it is bound to, at every
-        // depth (`substLabel`), so the gate's conditions guard every match
-        // that reaches the given. The moved conditions and the projection
-        // still name the given.
+        // The later matches name the new match, the gate, wherever they named
+        // the given it is bound to, at every depth, so the gate's conditions
+        // guard every match that reaches the given. The moved conditions and
+        // the projection still name the given.
 
         it("puts the only given's condition onto a match labelled given", () => {
             const specification: Specification = {
@@ -625,10 +624,9 @@ describe("inverse candidates", () => {
         });
 
         it("names the gate in a later match's conditions at every depth, and leaves the projection naming the given", () => {
-            // jinaga-spec's `reduceGivenConditions` relabels the later matches
-            // with `substLabel g0 x` through `relabelMatches`, which descends
-            // into existential conditions; the gate's own conditions and the
-            // projection are not relabelled.
+            // The relabelling descends into a later match's existential
+            // conditions. The gate's own conditions and the projection keep
+            // naming the given.
             const specification: Specification = {
                 given: [{
                     label: { name: "p1", type: "Root" },

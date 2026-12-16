@@ -355,7 +355,7 @@ function labelsInProjection(projection: Projection): string[] {
     }
 }
 
-/** Each label `x` the matches declare or name, at every depth, named `f(x)` (jinaga-spec's `relabelMatches`). */
+/** The matches with every label they declare or name, at every depth, replaced by `f(label)`. */
 function relabelMatches(f: (label: string) => string, matches: Match[]): Match[] {
     return matches.map(m => ({
         unknown: { ...m.unknown, name: f(m.unknown.name) },
@@ -372,14 +372,16 @@ function relabelMatches(f: (label: string) => string, matches: Match[]): Match[]
  * Its label is the first of `given`, `given2`, `given3`, ... that the
  * specification does not name.
  *
- * The later matches name the gate where they named that given, at every depth
- * (`substLabel`, jinaga-spec#165 T18, "fix A"): a match that reaches the given
- * then reaches it through the gate, so the gate's conditions guard it and what
- * it reaches. The moved conditions and the projection still name the given.
+ * The later matches name the gate wherever they named the given it is bound
+ * to, at every depth, existential conditions included. A match that reaches
+ * the given then reaches it through the gate, so the gate's conditions also
+ * guard that match and everything it reaches. The moved conditions and the
+ * projection still name the given.
  *
- * jinaga-spec proves the result reads the same rows
- * (`read_reduceGivenConditions`), so the candidates of its inverses are
- * complete (`stream_correct_given`, jinaga/jinaga-spec#16).
+ * jinaga-spec proves that the result reads the same rows as the original, and
+ * so that the candidates of its inverses are complete (its
+ * `reduceGivenConditions`, `read_reduceGivenConditions` and
+ * `stream_correct_given`).
  */
 export function reduceGivenConditions(specification: Specification): Specification {
     const first = specification.given.find(g => g.conditions.length > 0);
