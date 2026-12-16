@@ -194,6 +194,9 @@ describe("feed skeletons under a scope-aware renaming of unknowns", () => {
                     throw error;
                 }
                 refused++;
+                // A regression that refuses many stops here, rather than
+                // generating without end.
+                expect(refused).toBeLessThan(20);
                 continue;
             }
             checked++;
