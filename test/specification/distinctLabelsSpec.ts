@@ -177,23 +177,26 @@ describe("feed skeletons under a scope-aware renaming of unknowns", () => {
     it("do not change, for random specifications with and without repeated labels", () => {
         let repeating = 0;
         let distinct = 0;
-        for (let i = 0; i < 400; i++) {
+        let refused = 0;
+        for (let i = 0, checked = 0; checked < 400; i++) {
             const text = genSpecification(mulberry32(1000 + i));
             // A few of these write, inside a negative condition, a match joined
             // to the root that grants access to a match beside it, where the
             // feeds cannot carry it. The parser refuses those, so no replica
-            // cuts their feeds, and the property is about the specifications
-            // whose feeds are cut.
+            // cuts their feeds. They are counted, and others are generated in
+            // their place, so 400 specifications are still checked.
             let specification: Specification;
             try {
                 specification = parse(text);
             }
             catch (error) {
-                if (error instanceof MisplacedGrantError) {
-                    continue;
+                if (!(error instanceof MisplacedGrantError)) {
+                    throw error;
                 }
-                throw error;
+                refused++;
+                continue;
             }
+            checked++;
             const feeds = buildFeeds(specification);
             feeds.forEach(feed => expect(wellFormedErrors(feed)).toEqual([]));
             const expected = skeletons(specification);
@@ -205,5 +208,6 @@ describe("feed skeletons under a scope-aware renaming of unknowns", () => {
         // Both kinds must be well represented for the property to mean anything.
         expect(repeating).toBeGreaterThan(50);
         expect(distinct).toBeGreaterThan(50);
+        expect(refused).toBeLessThan(20);
     });
 });
