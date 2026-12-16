@@ -1,6 +1,7 @@
 import { User } from "../model/user";
 import { describeSpecification } from "../specification/description";
 import { buildFeeds } from "../specification/feed-builder";
+import { detectMisplacedGrants } from "../specification/grant-refusal";
 import { SpecificationOf } from "../specification/model";
 import { Specification } from "../specification/specification";
 import { skeletonOfSpecification } from "../specification/skeleton";
@@ -102,6 +103,10 @@ export class DistributionRules {
 function buildFeedsOfRule(specification: Specification): Specification[] {
   validateSpecificationOrThrow(specification, "The specification of a distribution rule");
   throwIfGivenNamedTwice(specification, "The specification of a distribution rule");
+  // A rule's share specification is cut into feeds like a read, so it is
+  // refused for a grant its feeds cannot carry. Its user query is run, never
+  // cut into feeds, so it is not.
+  detectMisplacedGrants(specification);
   const feeds = buildFeeds(specification);
   for (const feed of feeds) {
     try {

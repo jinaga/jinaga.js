@@ -12,6 +12,7 @@ import { SpecificationRow, rowIdentityLabels, toRows } from './specification/row
 import { FactConstructor, SpecificationOf } from './specification/model';
 import { Specification } from './specification/specification';
 import { detectDisconnectedSpecification } from "./specification/UnionFind";
+import { detectMisplacedGrants } from "./specification/grant-refusal";
 import { FeedDecision } from './http/messages';
 import { FactEnvelope, FactReference } from './storage';
 import { toJSON } from './util/obj';
@@ -214,6 +215,7 @@ export class Jinaga {
         const innerSpecification = specification.specification;
         
         detectDisconnectedSpecification(innerSpecification);
+        detectMisplacedGrants(innerSpecification);
 
         if (!given || given.some(g => !g)) {
             return [];
@@ -282,6 +284,7 @@ export class Jinaga {
         const innerSpecification = specification.specification;
 
         detectDisconnectedSpecification(innerSpecification);
+        detectMisplacedGrants(innerSpecification);
 
         if (!given || given.some(g => !g)) {
             return [];
@@ -335,6 +338,7 @@ export class Jinaga {
         const innerSpecification = specification.specification;
 
         detectDisconnectedSpecification(innerSpecification);
+        detectMisplacedGrants(innerSpecification);
 
         if (!given || given.some(g => !g)) {
             return { results: [], diagnostics: [] };
@@ -376,6 +380,10 @@ export class Jinaga {
         const resultAdded = args[args.length - 1] as ResultAddedFunc<U>;
         const innerSpecification = specification.specification;
 
+        // Refused before anything is observed or fetched, as `query` refuses
+        // it, so the author hears of it with no replicator connected.
+        detectMisplacedGrants(innerSpecification);
+
         if (!given) {
             throw new Error("No given facts provided.");
         }
@@ -408,6 +416,10 @@ export class Jinaga {
         const given: T = args.slice(0, args.length - 1) as T;
         const resultAdded = args[args.length - 1] as ResultAddedFunc<U>;
         const innerSpecification = specification.specification;
+
+        // Refused before anything is observed or fetched, as `query` refuses
+        // it, so the author hears of it with no replicator connected.
+        detectMisplacedGrants(innerSpecification);
 
         if (!given) {
             throw new Error("No given facts provided.");
@@ -549,6 +561,7 @@ export class Jinaga {
         args: unknown[],
         mode: { from: "current" | "now", feed: "held" | "none" }
     ): Promise<RowStream<U>> {
+        detectMisplacedGrants(specification);
         const expected = specification.given.length;
         let given: unknown[];
         let options: RowStreamOptions;
