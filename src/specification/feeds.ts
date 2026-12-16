@@ -40,14 +40,13 @@ interface PendingConditions {
 }
 
 /**
- * The feeds of a specification, with no check of its input.
- *
- * `buildFeeds` is this, with the connectivity check a replica needs before it
- * answers a feed. The two are separate modules because the check reads these
- * feeds: it refuses a specification one of whose feeds is the product of two
- * chains nothing joins.
+ * The form a specification's feeds are cut from: placed onto its givens,
+ * renamed apart, and with conditions written twice on one match collapsed
+ * (jinaga-spec's `Specification.feedForm`). It reads the same results as the
+ * specification. The checks that decide whether feeds can be cut from a
+ * specification read this form, because it is what the cut reads.
  */
-export function feedsOf(specification: Specification): Specification[] {
+export function feedForm(specification: Specification): Specification {
     // Cut the feeds from the placed form. The cut below drops the conditions
     // on the givens, so no feed would carry the facts that decide them, and it
     // cuts every other condition with the match it is written on, which may
@@ -68,7 +67,19 @@ export function feedsOf(specification: Specification): Specification[] {
     // each condition onto the match that binds what it reads, and it keys a
     // condition by the labels in scope, so it runs once they are distinct. The
     // read and the rule are both cut here, so they are collapsed alike.
-    specification = collapseRepeatedConditions(specification);
+    return collapseRepeatedConditions(specification);
+}
+
+/**
+ * The feeds of a specification, with no check of its input.
+ *
+ * `buildFeeds` is this, with the connectivity check a replica needs before it
+ * answers a feed. The two are separate modules because the check reads these
+ * feeds: it refuses a specification one of whose feeds is the product of two
+ * chains nothing joins.
+ */
+export function feedsOf(specification: Specification): Specification[] {
+    specification = feedForm(specification);
     const projectionComponents = specification.projection.type === "composite"
         ? specification.projection.components
         : [];
