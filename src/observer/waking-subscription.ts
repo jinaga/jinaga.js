@@ -1,5 +1,4 @@
 import { DistributionIntersectionBranch } from "../distribution/distribution-engine";
-import { ForbiddenError } from "../http/errors";
 import { FeedDecision } from "../http/messages";
 import { FactManager } from "../managers/factManager";
 import { InverseListener } from "../observable/observable";
@@ -31,21 +30,39 @@ import { givenCandidateInverse } from "./recheck";
  *
  * Once the network accepts, the feeds are held for the life of the
  * subscription, and every page of them is still decided by the network when it
- * is requested. A later wake-up asks nothing more.
+ * is requested. The listeners are dropped then: a later wake-up would ask
+ * nothing more.
+ *
+ * A refusal while waiting is the answer the subscription is waiting on, not a
+ * failed load, so it is never reported on the load-error channel.
  */
 export class WakingSubscription {
     private feeds: string[] = [];
     private subscribed = false;
     private stopped = false;
     private listeners: InverseListener[] = [];
-    private asking: Promise<FeedDecision[]> | null = null;
+    /**
+     * The request loop in flight. Cleared by the loop itself, in the same
+     * synchronous step in which it decides to stop asking, so a wake-up that
+     * comes after that decision starts a new loop rather than joining one
+     * that has already finished.
+     */
+    private asking: Promise<void> | null = null;
     private askAgain = false;
 
+    /**
+     * @param feedTimeoutMs bounds every request, the first and each one a
+     * wake-up makes (issue #280).
+     * @param onSubscribed receives the feeds and decisions of the request the
+     * network accepted, whether `open` or a wake-up made it.
+     */
     constructor(
         private readonly factManager: FactManager,
         private readonly start: FactReference[],
         private readonly specification: Specification,
-        branches: DistributionIntersectionBranch[]
+        branches: DistributionIntersectionBranch[],
+        private readonly feedTimeoutMs: number | undefined,
+        private readonly onSubscribed: (feeds: string[], decisions: FeedDecision[]) => void
     ) {
         for (const branch of branches) {
             if (!branch.userQuery) {
@@ -65,13 +82,11 @@ export class WakingSubscription {
 
     /**
      * Ask the network for the subscription's feeds and hold them, or, if it
-     * refuses, wait to be woken. The decisions are the network's for the
-     * request that was accepted, and none while it refuses. Any error other
-     * than a refusal is the caller's, as it is for an unintersected
-     * subscription.
+     * refuses, wait to be woken. Any error other than a refusal is the
+     * caller's, as it is for an unintersected subscription.
      */
-    async open(feedTimeoutMs?: number): Promise<FeedDecision[]> {
-        return await this.ask(feedTimeoutMs);
+    async open(): Promise<void> {
+        await this.ask();
     }
 
     /**
@@ -79,27 +94,23 @@ export class WakingSubscription {
      * observer's `refresh()` makes. A refusal yields no decisions.
      */
     async fetch(): Promise<FeedDecision[]> {
-        try {
-            return await this.factManager.fetch(this.start, this.specification);
-        }
-        catch (e) {
-            if (e instanceof ForbiddenError) {
-                return [];
-            }
-            throw e;
-        }
+        return await this.factManager.fetchUnlessRefused(this.start, this.specification) ?? [];
     }
 
     stop() {
         this.stopped = true;
-        for (const listener of this.listeners) {
-            this.factManager.removeInverseListener(listener);
-        }
-        this.listeners = [];
+        this.removeListeners();
         if (this.feeds.length > 0) {
             this.factManager.unsubscribe(this.feeds);
             this.feeds = [];
         }
+    }
+
+    private removeListeners() {
+        for (const listener of this.listeners) {
+            this.factManager.removeInverseListener(listener);
+        }
+        this.listeners = [];
     }
 
     private listen(start: FactReference[], userQuery: Specification, reader: FactReference) {
@@ -140,49 +151,47 @@ export class WakingSubscription {
     }
 
     /**
-     * One request at a time. A wake-up during a request is not lost: the
-     * request that is in flight may have been decided on the store before it,
-     * so a refusal is followed by one more.
+     * Ask now, or, if a request is in flight, once more after it. A wake-up
+     * during a request is not lost, because that request may have been
+     * decided on the store before the wake-up's facts arrived.
      */
-    private async ask(feedTimeoutMs?: number): Promise<FeedDecision[]> {
-        if (this.asking) {
-            this.askAgain = true;
-            return await this.asking;
+    private ask(): Promise<void> {
+        if (this.stopped || this.subscribed) {
+            return Promise.resolve();
         }
-        this.asking = this.askUntilSettled(feedTimeoutMs);
+        this.askAgain = true;
+        if (this.asking === null) {
+            // The loop awaits a request before it can reach its `finally`, so
+            // it never clears `asking` before this assignment.
+            this.asking = this.askUntilSettled();
+        }
+        return this.asking;
+    }
+
+    private async askUntilSettled(): Promise<void> {
         try {
-            return await this.asking;
+            while (this.askAgain && !this.stopped && !this.subscribed) {
+                this.askAgain = false;
+                const subscription = await this.factManager.subscribeUnlessRefused(
+                    this.start, this.specification, this.feedTimeoutMs);
+                if (subscription === null) {
+                    Trace.info(`[WakingSubscription] Refused until a rule names the reader`);
+                    continue;
+                }
+                if (this.stopped) {
+                    if (subscription.feeds.length > 0) {
+                        this.factManager.unsubscribe(subscription.feeds);
+                    }
+                    return;
+                }
+                this.feeds = subscription.feeds;
+                this.subscribed = true;
+                this.removeListeners();
+                this.onSubscribed(subscription.feeds, subscription.decisions);
+            }
         }
         finally {
             this.asking = null;
         }
-    }
-
-    private async askUntilSettled(feedTimeoutMs?: number): Promise<FeedDecision[]> {
-        do {
-            this.askAgain = false;
-            if (this.stopped || this.subscribed) {
-                return [];
-            }
-            try {
-                const { feeds, decisions } = await this.factManager.subscribe(this.start, this.specification, feedTimeoutMs);
-                if (this.stopped) {
-                    if (feeds.length > 0) {
-                        this.factManager.unsubscribe(feeds);
-                    }
-                    return [];
-                }
-                this.feeds = feeds;
-                this.subscribed = true;
-                return decisions;
-            }
-            catch (e) {
-                if (!(e instanceof ForbiddenError)) {
-                    throw e;
-                }
-                Trace.info(`[WakingSubscription] Refused until a rule names the reader: ${e.message}`);
-            }
-        } while (this.askAgain);
-        return [];
     }
 }

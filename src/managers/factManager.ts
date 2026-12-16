@@ -142,6 +142,15 @@ export class FactManager {
     }
 
     /**
+     * Fetch, answering a refusal with `null` rather than an error, for a
+     * subscription waiting for a rule to name its reader.
+     */
+    async fetchUnlessRefused(start: FactReference[], specification: Specification): Promise<FeedDecision[] | null> {
+        this.purgeManager.checkCompliance(specification);
+        return await this.networkManager.fetchUnlessRefused(start, specification);
+    }
+
+    /**
      * Fetch, having dropped the cached `POST /feeds` response first, so the
      * replicator decides again (issue #394).
      */
@@ -157,6 +166,15 @@ export class FactManager {
     async subscribe(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
         this.purgeManager.checkCompliance(specification);
         return await this.networkManager.subscribe(start, specification, feedTimeoutMs);
+    }
+
+    /**
+     * Subscribe, answering a refusal with `null` rather than an error, for a
+     * subscription waiting for a rule to name its reader.
+     */
+    async subscribeUnlessRefused(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds | null> {
+        this.purgeManager.checkCompliance(specification);
+        return await this.networkManager.subscribeUnlessRefused(start, specification, feedTimeoutMs);
     }
 
     async intersectForSubscribe(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]> {

@@ -115,9 +115,9 @@ class RecordingNetwork implements Network {
     }
 }
 
-async function replica(reader: Fact, facts: Fact[]) {
+async function replica(reader: Fact, facts: Fact[],
+    rules = DistributionRules.combine(DistributionRules.empty, parse(share), parse(userQuery))) {
     const store = new MemoryStore();
-    const rules = DistributionRules.combine(DistributionRules.empty, parse(share), parse(userQuery));
     const records = dehydrateFact(reader);
     const readerRef: FactReference = { type: "Jinaga.User", hash: records[records.length - 1].hash };
     const distribution = new NetworkDistribution(new DistributionEngine(rules, store), readerRef);
@@ -321,6 +321,160 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             }
             finally {
                 stream.stop();
+            }
+        });
+    });
+
+    // A refusal while a subscription waits is the answer it is waiting on.
+    // Reporting it as a failed load would tell the application that a
+    // subscription working as designed had failed.
+    describe("a refusal while waiting", () => {
+        it("is not reported on the error channel", async () => {
+            const { j } = await replica(alice, [alice, groupA, document]);
+            const errors: string[] = [];
+            j.onError(message => errors.push(message));
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
+            try {
+                await observer.loaded();
+            }
+            finally {
+                observer.stop();
+            }
+            expect(errors).toEqual([]);
+        });
+
+        it("is not reported when the subscription is refreshed", async () => {
+            const { j, network } = await replica(alice, [alice, groupA, document]);
+            const errors: string[] = [];
+            j.onError(message => errors.push(message));
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
+            try {
+                await observer.loaded();
+                await observer.refresh();
+            }
+            finally {
+                observer.stop();
+            }
+            expect(errors).toEqual([]);
+            // The refresh asked, and was refused.
+            expect(network.refused).toBe(2);
+            expect(network.served).toEqual([]);
+        });
+
+        it("is still reported when no rule could ever name the reader", async () => {
+            const { j } = await replica(alice, [alice, groupA, aliceInA, document, comment]);
+            const errors: string[] = [];
+            j.onError(message => errors.push(message));
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(documentsWithComments)), groupA, () => { });
+            try {
+                await expect(observer.loaded()).rejects.toThrow(/Not authorized/);
+            }
+            finally {
+                observer.stop();
+            }
+            expect(errors).toHaveLength(1);
+        });
+    });
+
+    describe("waking", () => {
+        it("asks again when a Restore reinstates the reader's removed membership", async () => {
+            const restore = { type: "Restore", removal: eveRemoved };
+            const { j, network, ref } = await replica(eve, [eve, groupA, document, eveInA, eveRemoved]);
+            const documents: string[] = [];
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, (d: Fact) => {
+                documents.push(j.hash(d));
+            });
+            try {
+                await observer.loaded();
+                expect(network.served).toEqual([]);
+
+                await j.fact(restore);
+                await observer.processed();
+
+                expect(documents).toEqual([ref(document).hash]);
+                expect(network.served).toHaveLength(1);
+            }
+            finally {
+                observer.stop();
+            }
+        });
+
+        it("asks again when the given arrives after the subscription, with the membership", async () => {
+            const { j, network, ref } = await replica(alice, [alice]);
+            const documents: string[] = [];
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, (d: Fact) => {
+                documents.push(j.hash(d));
+            });
+            try {
+                await observer.loaded();
+                expect(network.served).toEqual([]);
+
+                // The group arrives in the same save as Alice's membership.
+                await j.fact(aliceInA);
+                expect(network.served).toHaveLength(1);
+
+                await j.fact(document);
+                await observer.processed();
+                expect(documents).toEqual([ref(document).hash]);
+            }
+            finally {
+                observer.stop();
+            }
+        });
+
+        // The rule names its givens (a, b); the subscriber writes them the other
+        // way round, so the rule's `a` is the subscriber's `y`. The wake-up
+        // reads the user query with the givens the correspondence assigns.
+        it("follows the mapping of givens when two have the same type", async () => {
+            const shareChat = `
+                (a: Person, b: Person) {
+                    c: Chat [
+                        c->from: Person = a
+                        c->to: Person = b
+                    ]
+                } => c`;
+            const delegatesOfA = `
+                (a: Person, b: Person) {
+                    d: Delegate [
+                        d->person: Person = a
+                    ]
+                    u: Jinaga.User [
+                        u = d->user: Jinaga.User
+                    ]
+                } => u`;
+            const swapped = `
+                (x: Person, y: Person) {
+                    c: Chat [
+                        c->from: Person = y
+                        c->to: Person = x
+                    ]
+                } => c`;
+            const px = { type: "Person", name: "x" };
+            const py = { type: "Person", name: "y" };
+            const chat = { type: "Chat", from: py, to: px };
+            const { j, network } = await replica(alice, [alice, px, py, chat],
+                DistributionRules.combine(DistributionRules.empty, parse(shareChat), parse(delegatesOfA)));
+            const chats: string[] = [];
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(swapped)), px, py, (c: Fact) => {
+                chats.push(j.hash(c));
+            });
+            try {
+                await observer.loaded();
+                expect(network.refused).toBe(1);
+
+                await j.fact({ type: "Delegate", person: px, user: alice });
+                await observer.processed();
+                expect(network.refused).toBe(1);
+                expect(network.served).toEqual([]);
+                expect(chats).toEqual([]);
+
+                await j.fact({ type: "Delegate", person: py, user: alice });
+                await observer.processed();
+                expect(network.served).toHaveLength(1);
+                expect(chats).toEqual([j.hash(chat)]);
+            }
+            finally {
+                observer.stop();
             }
         });
     });

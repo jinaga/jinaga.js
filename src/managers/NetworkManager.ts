@@ -168,6 +168,30 @@ export class NetworkDistribution implements Network {
     }
 }
 
+/**
+ * A bound that is not a bound at all is the caller's mistake rather than a
+ * failed load, so it is refused before the load begins and reaches neither the
+ * loading state nor the load-error channel.
+ */
+function validateFeedTimeout(feedTimeoutMs: number | undefined) {
+    if (feedTimeoutMs !== undefined && !(Number.isFinite(feedTimeoutMs) && feedTimeoutMs > 0)) {
+        throw new ValidationError(
+            `A feed timeout must be a positive, finite number of milliseconds, but received ${feedTimeoutMs}.`);
+    }
+}
+
+async function refusedAsNull<T>(operation: Promise<T>): Promise<T | null> {
+    try {
+        return await operation;
+    }
+    catch (e) {
+        if (e instanceof ForbiddenError) {
+            return null;
+        }
+        throw e;
+    }
+}
+
 class LoadBatch {
     private readonly factReferences: FactReference[] = [];
     private started = false;
@@ -446,6 +470,17 @@ export class NetworkManager {
     }
 
     /**
+     * Fetch as `fetch` does, for a subscription that waits for a rule to name
+     * its reader. A refusal (`ForbiddenError`) is the answer it is waiting
+     * on, not a failed load: it resolves to `null` and reaches neither the
+     * load-error channel nor the caller as an error. Every other error is
+     * reported as `fetch` reports it.
+     */
+    async fetchUnlessRefused(start: FactReference[], specification: Specification): Promise<FeedDecision[] | null> {
+        return await this.trackLoad(() => refusedAsNull(this.fetchFeeds(start, specification)));
+    }
+
+    /**
      * Ask the replicator again: drop the cached `POST /feeds` response for this
      * start and specification, then fetch as `fetch` does (issue #394).
      *
@@ -521,14 +556,19 @@ export class NetworkManager {
      * case where the caller believes they set a bound.
      */
     async subscribe(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
-        // A bound that is not a bound at all is the caller's mistake rather than
-        // a failed load, so it is refused before the load begins and reaches
-        // neither the loading state nor the load-error channel.
-        if (feedTimeoutMs !== undefined && !(Number.isFinite(feedTimeoutMs) && feedTimeoutMs > 0)) {
-            throw new ValidationError(
-                `A feed timeout must be a positive, finite number of milliseconds, but received ${feedTimeoutMs}.`);
-        }
+        validateFeedTimeout(feedTimeoutMs);
         return await this.trackLoad(() => this.subscribeToFeeds(start, specification, feedTimeoutMs));
+    }
+
+    /**
+     * Subscribe as `subscribe` does, for a subscription that waits for a rule
+     * to name its reader. A refusal (`ForbiddenError`) resolves to `null` and
+     * is not reported on the load-error channel, as `fetchUnlessRefused`
+     * explains; every other error is.
+     */
+    async subscribeUnlessRefused(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds | null> {
+        validateFeedTimeout(feedTimeoutMs);
+        return await this.trackLoad(() => refusedAsNull(this.subscribeToFeeds(start, specification, feedTimeoutMs)));
     }
 
     private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {

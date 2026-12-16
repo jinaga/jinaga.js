@@ -859,7 +859,8 @@ export class ObserverImpl<T> implements Observer<T> {
         // The branches are evaluated here, against the local graph. What the
         // network is asked for stays the caller's own specification and
         // givens (jinaga-spec#93).
-        this.waking = new WakingSubscription(this.factManager, this.given, originalSpec, branches);
+        this.waking = new WakingSubscription(this.factManager, this.given, originalSpec, branches, undefined,
+            (feeds, decisions) => this.onWakingSubscribed(feeds, decisions));
         const previousGivenHash = this.givenHash;
         // Every branch's intersected spec shares the same augmented given
         // shape — the synthetic `distributionUser` given is appended with
@@ -917,15 +918,9 @@ export class ObserverImpl<T> implements Observer<T> {
         // concurrent branch callbacks is safe on JS's single thread.
         const decisions: FeedDecision[] = [];
         if (this.waking) {
-            const waking = this.waking;
-            const wakingDecisions = await waking.open();
-            if (this.stopped) {
-                return;
-            }
-            decisions.push(...wakingDecisions);
-            this.recordPendingFeeds(wakingDecisions);
-            this.registerClearingListeners(waking.heldFeeds, wakingDecisions);
-            this.captureDiagnostics('subscribe', decisions);
+            // The decisions arrive through `onWakingSubscribed`, from this
+            // request or from one a later wake-up makes.
+            await this.waking.open();
             return;
         }
         await Promise.all(this.branches.map(async branch => {
@@ -947,6 +942,20 @@ export class ObserverImpl<T> implements Observer<T> {
             this.recordPendingFeeds(branchDecisions);
             this.registerClearingListeners(feeds, branchDecisions);
         }));
+        this.captureDiagnostics('subscribe', decisions);
+    }
+
+    /**
+     * The network accepted an intersected subscription's own feeds, at the
+     * start or after a wake-up. Its decisions are handled as a subscription's
+     * are in `fetch`.
+     */
+    private onWakingSubscribed(feeds: string[], decisions: FeedDecision[]) {
+        if (this.stopped) {
+            return;
+        }
+        this.recordPendingFeeds(decisions);
+        this.registerClearingListeners(feeds, decisions);
         this.captureDiagnostics('subscribe', decisions);
     }
 

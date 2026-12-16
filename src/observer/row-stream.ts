@@ -538,7 +538,7 @@ class RowObserver<U> {
         // intersection itself reads nothing and notifies nothing, so it does
         // not reopen the window the listener ordering below closes.
         if (options.feed === "held") {
-            await this.applySubscribeIntersection();
+            await this.applySubscribeIntersection(options.feedTimeoutMs);
             if (this.stopped) {
                 return;
             }
@@ -639,7 +639,7 @@ class RowObserver<U> {
      * than one arrives once per branch; the stream's contract already has the
      * consumer deduplicating on `rowHash`, which is stable across branches.
      */
-    private async applySubscribeIntersection(): Promise<void> {
+    private async applySubscribeIntersection(feedTimeoutMs: number | undefined): Promise<void> {
         const branches = await this.factManager.intersectForSubscribe(this.given, this.specification);
         const passthrough = branches.length === 1
             && branches[0].specification === this.specification
@@ -650,7 +650,12 @@ class RowObserver<U> {
         // The branches are evaluated here, against the local graph. What the
         // network is asked for stays the caller's own specification and
         // givens (jinaga-spec#93).
-        this.waking = new WakingSubscription(this.factManager, this.given, this.specification, branches);
+        this.waking = new WakingSubscription(this.factManager, this.given, this.specification, branches, feedTimeoutMs,
+            (_, decisions) => {
+                if (!this.stopped) {
+                    this.onFeedDecisions(decisions);
+                }
+            });
         // Every branch's intersected spec appends the same synthetic
         // `distributionUser` given, bound to the same user, so one
         // observer-level `given` and `givenHash` covers them all.
@@ -675,10 +680,9 @@ class RowObserver<U> {
      */
     private async openFeeds(feedTimeoutMs?: number): Promise<void> {
         if (this.waking) {
-            const wakingDecisions = await this.waking.open(feedTimeoutMs);
-            if (!this.stopped) {
-                this.onFeedDecisions(wakingDecisions);
-            }
+            // Bounded by the `feedTimeoutMs` the stream was built with, as is
+            // every request a wake-up makes.
+            await this.waking.open();
             return;
         }
         const decisions: FeedDecision[] = [];
