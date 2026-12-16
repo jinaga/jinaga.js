@@ -281,6 +281,7 @@ describe("A grant written inside a condition of what it grants", () => {
         expect(error.message).toContain("The match 'a', inside a condition of 'd', grants 'd' access");
         expect(error.message).toContain("joins the given 'u'");
         expect(error.message).toContain("Write 'a' as a match of its own, not inside a condition.");
+        expect(error.message).toContain("the read returns one result for each 'a' it matches, not one for each 'd'");
     });
 
     it("is accepted once the grant is written as a match of its own", () => {
@@ -364,6 +365,116 @@ describe("The refusal of a misplaced grant", () => {
             m: Membership [ m->team: Team = t m->user: User = u ]
             d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
         } => d`)).not.toThrow();
+    });
+});
+
+describe("The refusal of a grant at a child specification", () => {
+    it("names the child's labels, not top-level labels they resemble", () => {
+        const error = expectMisplacedGrant(refusalOf(() => parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            m: Membership [ m->project: Project = p m->user: User = u ]
+        } => {
+            docs = {
+                d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
+                m1: Membership [ m1->project: Project = p m1->user: User = u ]
+            } => d
+        }`)));
+        expect(error.message).toContain("The match 'd' is granted by 'm1', written after it");
+        expect(error.message).toContain("Write 'm1' before 'd'.");
+    });
+
+    it("names a child match beside a top-level match of the same type", () => {
+        const error = expectMisplacedGrant(refusalOf(() => parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            d: Document [ d->project: Project = p ]
+        } => {
+            docs = {
+                d2: Document [ d2->project: Project = p !E { y: Deleted [ y->document: Document = d2 ] } ]
+                m2: Membership [ m2->project: Project = p m2->user: User = u ]
+            } => d2
+        }`)));
+        expect(error.message).toContain("The match 'd2' is granted by 'm2', written after it");
+        expect(() => parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            d: Document [ d->project: Project = p ]
+        } => {
+            docs = {
+                m2: Membership [ m2->project: Project = p m2->user: User = u ]
+                d2: Document [ d2->project: Project = p !E { y: Deleted [ y->document: Document = d2 ] } ]
+            } => d2
+        }`)).not.toThrow();
+    });
+});
+
+describe("The refusal of a grant after a negative condition written on another match", () => {
+    // The deletion reads the document, so it is checked with the document,
+    // though it is written on the membership. Moving the membership before the
+    // document alone would leave the deletion naming a label not yet declared.
+    const written = `(c: Company, u: User) {
+        p: Project [ p->company: Company = c ]
+        d: Document [ d->project: Project = p ]
+        m: Membership [
+            m->project: Project = p
+            m->user: User = u
+            !E { y: Deleted [ y->document: Document = d ] }
+        ]
+    } => d`;
+
+    it("says where the condition is written, and offers a rewrite that is accepted", () => {
+        const error = expectMisplacedGrant(refusalOf(() => parse(written)));
+        expect(error.message).toContain("The negative condition that matches 'y' reads 'd' and is written on 'm', so it is checked with 'd'.");
+        expect(error.message).toContain("Write the negative condition that matches 'y' on 'd', where it is checked, and then write 'm' before 'd'.");
+        expect(error.message).not.toContain("'d' has a negative condition");
+        expect(() => parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            m: Membership [ m->project: Project = p m->user: User = u ]
+            d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
+        } => d`)).not.toThrow();
+    });
+
+    it("reads, rewritten, the rows the refused writing reads", async () => {
+        const rewritten = parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            m: Membership [ m->project: Project = p m->user: User = u ]
+            d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
+        } => d`);
+        const [p, m, d] = rewritten.matches;
+        const refused: Specification = {
+            ...rewritten,
+            matches: [
+                p,
+                { ...d, conditions: [d.conditions[0]] },
+                { ...m, conditions: [...m.conditions, d.conditions[1]] }
+            ]
+        };
+        for (const variant of [{}, { deleted: true }]) {
+            expect(await companyGraph(variant).read(["c", "u"], rewritten)).toEqual(await companyGraph(variant).read(["c", "u"], refused));
+        }
+    });
+});
+
+describe("Writings that are not refused", () => {
+    it("accepts a grant written after a match with no negative condition", () => {
+        expect(() => parse(`(c: Company, u: User) {
+            p: Project [ p->company: Company = c ]
+            d: Document [ d->project: Project = p ]
+            m: Membership [ m->project: Project = p m->user: User = u !E { x: Revoked [ x->membership: Membership = m ] } ]
+        } => d`)).not.toThrow();
+    });
+
+    it("accepts a purge condition that writes a grant after what it grants, since it is never cut into feeds", () => {
+        const parser = new SpecificationParser(`purge {
+            (p: Project, u: User) {
+                d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
+                m: Membership [ m->project: Project = p m->user: User = u ]
+            } => d
+        }`);
+        parser.skipWhitespace();
+        expect(parser.parsePurgeConditions().specifications).toHaveLength(1);
+        expectMisplacedGrant(refusalOf(() => parse(`(p: Project, u: User) {
+            d: Document [ d->project: Project = p !E { y: Deleted [ y->document: Document = d ] } ]
+            m: Membership [ m->project: Project = p m->user: User = u ]
+        } => d`)));
     });
 });
 
