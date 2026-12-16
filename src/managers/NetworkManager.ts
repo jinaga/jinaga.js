@@ -1,4 +1,5 @@
 import { DistributionEngine, DistributionIntersectionBranch } from "../distribution/distribution-engine";
+import { ForbiddenError } from "../http/errors";
 import { FeedDecision, FeedResponse, FeedsResponse } from "../http/messages";
 import { Subscriber } from "../observer/subscriber";
 import { describeDeclaration, describeSpecification } from "../specification/description";
@@ -49,6 +50,13 @@ export interface Network {
      * semantics across distribution rules. Implementations without
      * distribution rules should return the inputs unchanged in a single
      * branch.
+     *
+     * The branches are evaluated locally only. A subscriber that receives
+     * intersected branches still asks `feeds` for its own specification and
+     * givens, which this network decides as it decides any other request; a
+     * `ForbiddenError` then leaves the subscription waiting, and it asks again
+     * when a branch's `userQuery` gains or loses the reader
+     * (jinaga-spec#93, #102).
      */
     intersectForSubscribe?(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]>;
 }
@@ -76,17 +84,22 @@ export class NetworkNoOp implements Network {
     }
 }
 
+/**
+ * The in-process replicator `JinagaTest` and in-process replicas use. Every
+ * feed it answers passes `canDistributeToAll` for this reader, on the store as
+ * it is when the request arrives, as a replicator's feed endpoint decides each
+ * page by `Rule.covers` (jinaga-spec#93). A refusal is a `ForbiddenError`, the
+ * error a replicator's 403 raises over HTTP.
+ *
+ * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
+ * builds, has feeds no rule covers -- the lifted user query's own feeds among
+ * them -- and those hold facts no rule shares with the reader
+ * (`removals-beside-a-shared-feed`). Its branches are for the subscriber to
+ * evaluate locally; what a subscriber asks this network for is its own
+ * specification, which is refused until a rule's user query names the reader.
+ */
 export class NetworkDistribution implements Network {
     private feedCache = new FeedCache();
-    // Feed hashes this instance produced via Phase 3 intersection. Used as
-    // an unforgeable bypass token for the authorization check on those
-    // feeds: an intersected spec already encodes the auth pattern, and its
-    // augmented skeleton doesn't match any distribution rule, so a normal
-    // `canDistributeToAll` would reject it. The hashes are recorded only
-    // by `intersectForSubscribe` (computed from feeds the engine itself
-    // produced), so a caller can't spoof the bypass by crafting a spec
-    // with a `distributionUser` given.
-    private readonly intersectedFeeds = new Set<string>();
 
     constructor(
         private readonly distributionEngine: DistributionEngine,
@@ -99,24 +112,11 @@ export class NetworkDistribution implements Network {
             ...map,
             [given.label.name]: start[index]
         }), {} as ReferencesByName);
-        // Compute feed hashes upfront so we can recognize feeds the engine
-        // produced earlier via intersection (whose hashes we've cached) and
-        // skip the auth check just for those. A caller-supplied spec that
-        // happens to look intersected won't produce matching hashes unless
-        // its content equals one we actually generated.
-        const feedHashes = this.feedCache.addFeeds(feeds, namedStart);
-        const allFromIntersection = feedHashes.length > 0
-            && feedHashes.every(h => this.intersectedFeeds.has(h));
-        if (!allFromIntersection) {
-            const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
-            if (canDistribute.type === 'failure') {
-                throw new Error(`Not authorized: ${canDistribute.reason}`);
-            }
-        }
+        await this.authorize(feeds, namedStart);
         // The in-process engine either authorizes (returns the feed hashes) or
         // throws above; it does not surface per-feed decisions. Diagnostics
         // originate from the real replicator's `POST /feeds` response.
-        return { feeds: feedHashes };
+        return { feeds: this.feedCache.addFeeds(feeds, namedStart) };
     }
 
     async fetchFeed(feed: string, bookmark: string): Promise<FeedResponse> {
@@ -124,12 +124,7 @@ export class NetworkDistribution implements Network {
         if (!feedObject) {
             throw new Error(`Feed ${feed} not found`);
         }
-        if (!this.intersectedFeeds.has(feed)) {
-            const canDistribute = await this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user);
-            if (canDistribute.type === 'failure') {
-                throw new Error(`Not authorized: ${canDistribute.reason}`);
-            }
-        }
+        await this.authorize([feedObject.feed], feedObject.namedStart);
 
         // Pretend that we are at the end of the feed.
         return {
@@ -144,16 +139,8 @@ export class NetworkDistribution implements Network {
             onError(new Error(`Feed ${feed} not found`));
             return () => { };
         }
-        if (this.intersectedFeeds.has(feed)) {
-            onResponse([], bookmark);
-            return () => { };
-        }
-        this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user)
-            .then(canDistribute => {
-                if (canDistribute.type === 'failure') {
-                    onError(new Error(`Not authorized: ${canDistribute.reason}`));
-                    return;
-                }
+        this.authorize([feedObject.feed], feedObject.namedStart)
+            .then(() => {
                 // Pretend that we are at the end of the feed.
                 onResponse([], bookmark);
             })
@@ -169,24 +156,52 @@ export class NetworkDistribution implements Network {
 
     async intersectForSubscribe(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]> {
         const result = await this.distributionEngine.intersectForSubscribe(start, specification, this.user);
-        if (result.intersected) {
-            // Pre-compute feed hashes from each intersected branch and
-            // remember them. When the observer later calls `feeds` (after
-            // `reduceSpecification` reshapes the spec into a fresh object),
-            // we recognize the produced hashes and skip auth — without
-            // trusting the spec's structure as a marker.
-            for (const branch of result.branches) {
-                const reducedIntersected = reduceSpecification(branch.specification);
-                const namedStart = reducedIntersected.given.reduce((map, given, index) => ({
-                    ...map,
-                    [given.label.name]: branch.start[index]
-                }), {} as ReferencesByName);
-                const producedFeeds = buildFeeds(reducedIntersected);
-                const producedHashes = this.feedCache.addFeeds(producedFeeds, namedStart);
-                for (const h of producedHashes) this.intersectedFeeds.add(h);
-            }
-        }
         return result.branches;
+    }
+
+    private async authorize(feeds: Specification[], namedStart: ReferencesByName): Promise<void> {
+        const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
+        if (canDistribute.type === 'failure') {
+            const reason = `Not authorized: ${canDistribute.reason}`;
+            throw new ForbiddenError(reason, reason);
+        }
+    }
+}
+
+/**
+ * A bound that is not a bound at all is the caller's mistake rather than a
+ * failed load, so it is refused before the load begins and reaches neither the
+ * loading state nor the load-error channel.
+ */
+function validateFeedTimeout(feedTimeoutMs: number | undefined) {
+    if (feedTimeoutMs !== undefined && !(Number.isFinite(feedTimeoutMs) && feedTimeoutMs > 0)) {
+        throw new ValidationError(
+            `A feed timeout must be a positive, finite number of milliseconds, but received ${feedTimeoutMs}.`);
+    }
+}
+
+/**
+ * The replicator refused the `POST /feeds` of a subscription waiting for a rule
+ * to name its reader. Raised only on that request, so that a 403 from a feed's
+ * page or from `/load`, after `/feeds` accepted, is still an error.
+ */
+class FeedsRefused extends Error {
+    constructor(readonly refusal: ForbiddenError) {
+        super(refusal.message);
+        this.name = 'FeedsRefused';
+        Object.setPrototypeOf(this, FeedsRefused.prototype);
+    }
+}
+
+async function refusedAsNull<T>(operation: Promise<T>): Promise<T | null> {
+    try {
+        return await operation;
+    }
+    catch (e) {
+        if (e instanceof FeedsRefused) {
+            return null;
+        }
+        throw e;
     }
 }
 
@@ -468,6 +483,17 @@ export class NetworkManager {
     }
 
     /**
+     * Fetch as `fetch` does, for a subscription that waits for a rule to name
+     * its reader. A refusal of its `POST /feeds` (`ForbiddenError`) is the
+     * answer it is waiting on, not a failed load: it resolves to `null` and reaches neither the
+     * load-error channel nor the caller as an error. Every other error is
+     * reported as `fetch` reports it.
+     */
+    async fetchUnlessRefused(start: FactReference[], specification: Specification): Promise<FeedDecision[] | null> {
+        return await this.trackLoad(() => refusedAsNull(this.fetchFeeds(start, specification, true)));
+    }
+
+    /**
      * Ask the replicator again: drop the cached `POST /feeds` response for this
      * start and specification, then fetch as `fetch` does (issue #394).
      *
@@ -488,9 +514,9 @@ export class NetworkManager {
         return await this.trackLoad(() => this.fetchFeeds(start, specification));
     }
 
-    private async fetchFeeds(start: FactReference[], specification: Specification): Promise<FeedDecision[]> {
+    private async fetchFeeds(start: FactReference[], specification: Specification, waiting = false): Promise<FeedDecision[]> {
         const reducedSpecification = reduceSpecification(specification);
-        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification);
+        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification, waiting);
 
         // Fork to fetch from each feed.
         const promises = feeds.map(feed => {
@@ -543,23 +569,28 @@ export class NetworkManager {
      * case where the caller believes they set a bound.
      */
     async subscribe(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
-        // A bound that is not a bound at all is the caller's mistake rather than
-        // a failed load, so it is refused before the load begins and reaches
-        // neither the loading state nor the load-error channel.
-        if (feedTimeoutMs !== undefined && !(Number.isFinite(feedTimeoutMs) && feedTimeoutMs > 0)) {
-            throw new ValidationError(
-                `A feed timeout must be a positive, finite number of milliseconds, but received ${feedTimeoutMs}.`);
-        }
+        validateFeedTimeout(feedTimeoutMs);
         return await this.trackLoad(() => this.subscribeToFeeds(start, specification, feedTimeoutMs));
     }
 
-    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
+    /**
+     * Subscribe as `subscribe` does, for a subscription that waits for a rule
+     * to name its reader. A refusal (`ForbiddenError`) resolves to `null` and
+     * is not reported on the load-error channel, as `fetchUnlessRefused`
+     * explains; every other error is.
+     */
+    async subscribeUnlessRefused(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds | null> {
+        validateFeedTimeout(feedTimeoutMs);
+        return await this.trackLoad(() => refusedAsNull(this.subscribeToFeeds(start, specification, feedTimeoutMs, true)));
+    }
+
+    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number, waiting = false): Promise<CachedFeeds> {
         const reducedSpecification = reduceSpecification(specification);
         const deadline: FeedDeadline | undefined = feedTimeoutMs === undefined
             ? undefined
             : { at: Date.now() + feedTimeoutMs, timeoutMs: feedTimeoutMs };
         const { feeds, decisions } = await this.withDeadline(
-            this.getFeedsFromCache(start, reducedSpecification), deadline,
+            this.getFeedsFromCache(start, reducedSpecification, waiting), deadline,
             "register the feeds for a subscription");
 
         const subscribers = feeds.map(feed => {
@@ -644,13 +675,27 @@ export class NetworkManager {
         }
     }
 
-    private async getFeedsFromCache(start: FactReference[], specification: Specification): Promise<CachedFeeds> {
+    /**
+     * `waiting` marks the request of a subscription that waits for a rule to
+     * name its reader: a refusal of this request, and only of this one, is then
+     * raised as `FeedsRefused` for `refusedAsNull` to recognize.
+     */
+    private async getFeedsFromCache(start: FactReference[], specification: Specification, waiting = false): Promise<CachedFeeds> {
         const hash = getSpecificationHash(start, specification);
         const entry = this.feedsCache.get(hash);
         if (entry) {
             return entry.cached;
         }
-        const response = await this.network.feeds(start, specification);
+        let response: FeedsResponse;
+        try {
+            response = await this.network.feeds(start, specification);
+        }
+        catch (e) {
+            if (waiting && e instanceof ForbiddenError) {
+                throw new FeedsRefused(e);
+            }
+            throw e;
+        }
         // Old replicators omit `decisions`; normalize to an empty array so every
         // downstream diagnostic channel is simply inert rather than undefined.
         const cachedFeeds: CachedFeeds = {
@@ -774,4 +819,4 @@ function getSpecificationHash(start: FactReference[], specification: Specificati
     const request = `${declarationString}\n${specificationString}`;
     const hash = computeStringHash(request);
     return hash;
-}
+}
