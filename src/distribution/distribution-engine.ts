@@ -25,10 +25,10 @@ export interface DistributionIntersectionBranch {
   /**
    * Present on an intersected branch: the user query of the rule this branch
    * lifts, and the facts its givens take under the correspondence that
-   * selected the rule (`Rule.covers`). A result of this query that names the
-   * reader is what can turn the rule's refusal of the caller's own feeds into
-   * service, so it is what a refused subscription listens to before it asks
-   * again (jinaga-spec#102). Absent on a passthrough branch.
+   * selected the rule. A result of this query that names the reader is what
+   * can turn the rule's refusal of the caller's own feeds into service, so it
+   * is what a refused subscription listens to before it asks again. Absent on
+   * a passthrough branch.
    */
   userQuery?: {
     start: FactReference[];
@@ -265,7 +265,7 @@ export class DistributionEngine {
     for (const rule of this.distributionRules.rules) {
       for (const ruleFeed of rule.feeds) {
         // A rule's feed covers the target when the two have one canonical
-        // form (jinaga-spec's `Rule.covers`): the same facts, related by the
+        // form: the same facts, related by the
         // same path conditions and existential conditions, with the same
         // facts in the tuple, whatever the labels are called and in whatever
         // order the matches and conditions are written. Each correspondence
@@ -436,26 +436,27 @@ export class DistributionEngine {
   }
 
   /**
-   * Phase 3 of the j.subscribe trust release. Asks: can this subscribe call
-   * proceed as-is, or do we need to compose the spec with distribution
-   * rules so it filters by an authorizing fact that hasn't arrived yet?
+   * Lets a subscription succeed before its reader is authorized. Asks: can
+   * this subscribe call proceed as-is, or do we need to compose the spec with
+   * distribution rules so it filters by an authorizing fact that hasn't
+   * arrived yet?
    *
    * - If the user is already authorized, returns one passthrough branch
    *   with the original spec/start — no work to do.
    * - If one or more rules' share-specs match the target spec by canonical
    *   form but the user doesn't currently satisfy any user-spec, returns one
-   *   intersected branch *per* matching rule. The observer subscribes to
-   *   all branches in parallel; a row is delivered when any branch's auth
+   *   intersected branch *per* matching rule. The observer evaluates all
+   *   branches locally in parallel; a row is delivered when any branch's auth
    *   pattern fires (OR semantics).
    * - If no applicable rule was found at all, returns one passthrough
    *   branch; the query path will continue to fail authorization, which is
-   *   the right behavior — Phase 3 doesn't relax authorization, it makes
-   *   it reactive.
+   *   the right behavior — intersection doesn't relax authorization, it
+   *   makes it reactive.
    *
    * The intersected branches are for a subscriber to evaluate locally. Their
    * feeds are not some rule's feeds -- the lifted user query's own feeds
-   * among them -- and hold facts no rule shares with the reader
-   * (jinaga-spec#93), so they are never to be served without the check.
+   * among them -- and hold facts no rule shares with the reader, so they are
+   * never to be served without the check.
    * What a subscriber asks a replicator for is still its own specification,
    * and each branch's `userQuery` says when to ask again.
    */
@@ -538,7 +539,7 @@ interface RuleIntersection {
  * givens. A correspondence of a target feed's canonical form with a rule
  * feed's pairs the target's givens with the rule's, whatever either is
  * called, so the rule's user specification takes the target's givens through
- * it (`Rule.covers`), never by name or by position. A mapping is returned
+ * it, never by name or by position. A mapping is returned
  * only when every one of the target's feeds has a correspondence with some
  * feed of the rule that gives the rule's givens exactly those givens of the
  * target: the intersected specification gates all of the target's feeds by

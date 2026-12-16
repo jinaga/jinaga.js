@@ -527,7 +527,8 @@ class RowObserver<U> {
      * current rows if this stream starts from them, deliver.
      *
      * The order is why this method exists. `ObserverImpl.start` has kept
-     * listeners ahead of the read since the T2-T3 window was closed there; a
+     * listeners ahead of the read since the race between starting a
+     * subscription and its first read was closed there; a
      * consumer that assembled the steps itself could invert them, lose every
      * row saved in between, and see no symptom until a production backlog
      * produced one. There is no longer an assembly to get wrong.

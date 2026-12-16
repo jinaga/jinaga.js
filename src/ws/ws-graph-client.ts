@@ -236,8 +236,8 @@ export class WsGraphClient {
     (async () => {
       try {
         await deserializer.read(async (envelopes: FactEnvelope[]) => {
-          // Phase 3.4: notify the facts added listener for observer
-          // notifications, with exactly what the store reports as added
+          // Notify the facts-added listener, which observers hear through,
+          // with exactly what the store reports as added
           // (issue #337).
           await saveAndNotify(this.store, envelopes, added => this.notify(added));
         });

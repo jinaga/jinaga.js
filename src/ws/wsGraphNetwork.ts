@@ -109,7 +109,7 @@ export class WsGraphNetwork implements Network {
     }
   }
 
-  // Phase 3.4: Observer-notification bridge
+  // Lets observers hear of the facts this connection saves.
   setFactsAddedListener(listener: (envelopes: FactEnvelope[]) => Promise<void>) {
     this.factsAddedListener = listener;
   }
