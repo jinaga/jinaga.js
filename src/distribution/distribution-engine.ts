@@ -458,7 +458,8 @@ export class DistributionEngine {
     // The user isn't authorized by any rule. See
     // which rules' share-specs apply to the user's spec (one canonical
     // form) and have non-null user-specs — those are the rules whose
-    // auth conditions become OR-branches.
+    // auth conditions, bound to the spec's givens by each correspondence,
+    // become OR-branches.
     const matchingRules = findRulesForIntersection(specification, this.distributionRules, targetFeeds);
     if (matchingRules.length === 0) {
       return { branches: [{ start, specification }], intersected: false };
@@ -475,22 +476,38 @@ export class DistributionEngine {
     const userRef: FactReference = user
       ? { type: user.type, hash: user.hash }
       : { type: User.Type, hash: "" };
-    const branches: DistributionIntersectionBranch[] = matchingRules.map(ruleUserSpec => ({
+    const branches: DistributionIntersectionBranch[] = matchingRules.map(({ user: ruleUserSpec, givenMapping }) => ({
       start: [...start, userRef],
-      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec)
+      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec, givenMapping)
     }));
     return { branches, intersected: true };
   }
 }
 
 /**
+ * A rule's user specification, and the given of the target specification
+ * that each of its givens takes.
+ */
+interface RuleIntersection {
+  user: Specification;
+  givenMapping: Record<string, string>;
+}
+
+/**
  * Find every rule one of whose feeds has the canonical form of one of the
- * target's feeds, and whose user-spec has compatible given types. Returns the
- * rule user-specs in declaration order; an empty array means no rule is
- * applicable. Multiple matches express OR semantics: any one of the
+ * target's feeds, with each correspondence between them. A correspondence
+ * pairs the target's givens with the rule's, whatever either is called, so
+ * the rule's user specification takes the target's givens through it
+ * (`Rule.covers`), never by name or by position. Returns one entry per rule
+ * and distinct correspondence, in declaration order; an empty array means no
+ * rule is applicable. Multiple matches express OR semantics: any one of the
  * returned user-specs being satisfied authorizes the subscriber.
  *
- * The observer subscribes to one intersected branch per returned rule and
+ * A correspondence that leaves one of the rule's givens without a given of
+ * the target names nobody, as it does in `canDistributeTo`, so it yields no
+ * entry.
+ *
+ * The observer subscribes to one intersected branch per returned entry and
  * deduplicates results across branches, so picking up multiple rules here
  * is the path that lets a user authorized by *any* of them see the feed
  * once the corresponding auth fact arrives.
@@ -499,21 +516,37 @@ function findRulesForIntersection(
   specification: Specification,
   distributionRules: DistributionRules,
   targetFeeds: Specification[]
-): Specification[] {
-  const matches: Specification[] = [];
+): RuleIntersection[] {
+  const typeOfGiven = new Map(specification.given.map(g => [g.label.name, g.label.type]));
+  const matches: RuleIntersection[] = [];
   for (const rule of distributionRules.rules) {
-    if (rule.user === null) continue;
+    const user = rule.user;
+    if (user === null) continue;
+    if (user.given.length !== rule.specification.given.length) continue;
+    const seen = new Set<string>();
     for (const ruleFeed of rule.feeds) {
-      if (!targetFeeds.some(targetFeed => equivalent(targetFeed, ruleFeed))) continue;
-      // The intersection algorithm requires the rule's user-spec and the
-      // target spec to share given counts and types.
-      if (rule.user.given.length !== specification.given.length) continue;
-      const typesAlign = rule.user.given.every((g, i) =>
-        g.label.type === specification.given[i].label.type
-      );
-      if (!typesAlign) continue;
-      matches.push(rule.user);
-      break; // One match per rule is enough.
+      for (const targetFeed of targetFeeds) {
+        for (const gamma of correspondences(targetFeed, ruleFeed)) {
+          // gamma pairs a target given with a rule given; read it backwards.
+          const targetOf = new Map<string, string>();
+          for (const [targetName, ruleName] of gamma) {
+            if (!targetOf.has(ruleName)) targetOf.set(ruleName, targetName);
+          }
+          const givenMapping: Record<string, string> = {};
+          const bound = rule.specification.given.every((g, i) => {
+            const targetName = targetOf.get(g.label.name);
+            if (targetName === undefined) return false;
+            if (typeOfGiven.get(targetName) !== user.given[i].label.type) return false;
+            givenMapping[user.given[i].label.name] = targetName;
+            return true;
+          });
+          if (!bound) continue;
+          const key = JSON.stringify(user.given.map(g => givenMapping[g.label.name]));
+          if (seen.has(key)) continue;
+          seen.add(key);
+          matches.push({ user, givenMapping });
+        }
+      }
     }
   }
   return matches;

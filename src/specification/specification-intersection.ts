@@ -182,13 +182,19 @@ export const DISTRIBUTION_USER_LABEL = "distributionUser";
  */
 export function intersectSpecificationWithDistributionRule(
     specification: Specification,
-    ruleSpecification: Specification
+    ruleSpecification: Specification,
+    givenMapping?: Record<string, string>
 ): Specification {
     if (specification === null || specification === undefined) {
         throw new Error("Specification is required");
     }
     if (ruleSpecification === null || ruleSpecification === undefined) {
         throw new Error("Rule specification is required");
+    }
+    if (givenMapping !== undefined) {
+        // Each of the rule's givens takes the given of the specification
+        // that `givenMapping` names, whatever either is called.
+        ruleSpecification = bindRuleGivens(specification, ruleSpecification, givenMapping);
     }
     if (specification.given.length !== ruleSpecification.given.length) {
         throw new Error("The number of givens in the rule specification must match the number of givens in the original specification.");
@@ -364,6 +370,71 @@ export function intersectSpecificationWithDistributionRule(
         // produce candidates.
         matches: [...liftedMatches, ...specification.matches],
         projection: specification.projection
+    };
+}
+
+/**
+ * The rule's user specification with its givens bound to the
+ * specification's: `givenMapping` takes the name of each of the rule's
+ * givens to the name of the specification's given it takes. The result has
+ * the specification's givens, in its order, and the rule's matches with each
+ * given renamed. Its unknowns are renamed apart from every label of both, so
+ * that renaming a given cannot capture one; the intersection renames them
+ * again. A rule given the mapping leaves out has no fact, so it is refused.
+ */
+function bindRuleGivens(
+    specification: Specification,
+    ruleSpecification: Specification,
+    givenMapping: Record<string, string>
+): Specification {
+    for (const ruleGiven of ruleSpecification.given) {
+        const name = givenMapping[ruleGiven.label.name];
+        const given = specification.given.find(g => g.label.name === name);
+        if (!given) {
+            throw new Error(`The rule's given '${ruleGiven.label.name}' takes no given of the specification.`);
+        }
+        if (given.label.type !== ruleGiven.label.type) {
+            throw new Error("The givens in the rule specification must have the same types as the givens in the original specification.");
+        }
+        if (ruleGiven.conditions.length > 0) {
+            throw new Error("The givens in the rule specification must not have conditions.");
+        }
+    }
+    const taken = new Set<string>([
+        ...specification.given.map(g => g.label.name),
+        ...ruleSpecification.given.map(g => g.label.name)
+    ]);
+    const unknowns: string[] = [];
+    function collect(matches: Match[]) {
+        for (const m of matches) {
+            unknowns.push(m.unknown.name);
+            taken.add(m.unknown.name);
+            for (const c of m.conditions) {
+                if (c.type === "existential") collect(c.matches);
+            }
+        }
+    }
+    collect(ruleSpecification.matches);
+    const mapping: Record<string, string> = {};
+    for (const g of ruleSpecification.given) {
+        mapping[g.label.name] = givenMapping[g.label.name];
+    }
+    for (const unknown of unknowns) {
+        if (mapping[unknown] !== undefined) continue;
+        let candidate = "bound_" + unknown;
+        let counter = 1;
+        while (taken.has(candidate)) {
+            candidate = "bound_" + unknown + counter;
+            counter++;
+        }
+        taken.add(candidate);
+        mapping[unknown] = candidate;
+    }
+    const renamed = alphaTransform(ruleSpecification, mapping);
+    return {
+        given: specification.given.map(g => ({ label: g.label, conditions: [] })),
+        matches: renamed.matches,
+        projection: renamed.projection
     };
 }
 
