@@ -1,6 +1,10 @@
-// Canonical forms, ported line for line from jinaga-spec's
+// Canonical forms, a restyled port of jinaga-spec's
 // `JinagaSpec/Canonical.lean` through its TypeScript port
-// (`ports/typescript/canonical.ts`, jinaga-spec#88, #114).
+// (`ports/typescript/canonical.ts`, jinaga-spec#88, #114). The code is
+// restyled, not copied, but behaves identically: it is cross-checked against
+// the reference port on jinaga-spec's vectors and on random specifications.
+// `prepare` and `correspondencesOf` add only caching and a prefilter that
+// refuses no pair the reference relates.
 //
 // Two specifications are equivalent when they have the same canonical form:
 // the same facts, related by the same path conditions, with the same givens

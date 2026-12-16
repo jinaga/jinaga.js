@@ -1,8 +1,10 @@
-// Canonical labelling, ported line for line from jinaga-spec's
+// Canonical labelling, a restyled port of jinaga-spec's
 // `JinagaSpec/Label.lean` through its TypeScript port
 // (`ports/typescript/label.ts`, jinaga-spec#114): individualization and
 // refinement, its three choices fixed so that every implementation computes
-// the same canonical form, number for number.
+// the same canonical form, number for number. The code is restyled, not
+// copied, but behaves identically: it is cross-checked against the reference
+// port on jinaga-spec's vectors and on random specifications.
 //
 //   1. Refinement (`colours`): colour refinement (1-WL). A name's colour
 //      becomes its rank among the signatures: its colour, then each edge from
