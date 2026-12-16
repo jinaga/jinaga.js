@@ -2,7 +2,7 @@ import { feedsOf } from "./feeds";
 import { Invalid } from "./invalid";
 import { freeLabels, usedGivens } from "./inverse-candidates";
 import { gatesOf } from "./place-givens";
-import { Condition, ExistentialCondition, Match, PathCondition, Projection, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
+import { Condition, ExistentialCondition, Match, PathCondition, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
 
 export class DisconnectedSpecificationError extends Invalid {
     constructor(message: string) {
@@ -358,11 +358,9 @@ function describeDisconnection(specification: Specification, disconnection: Disc
 /**
  * Each label of a feed as the author wrote it. A gate is read as the given it
  * stands for. A label renamed apart, `x2` for a second `x`, is read as the
- * longest written label it extends by a number. Labels are read from the
- * givens, the matches and their conditions, and the child specifications at
- * every depth.
+ * longest written label it extends by a number.
  */
-export function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
+function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
     const gates = gatesOf(specification);
     const declared = new Map<string, string>();
     const declare = (matches: Match[]) => matches.forEach(match => {
@@ -374,18 +372,6 @@ export function writtenLabels(specification: Specification, types: Map<string, s
         given.conditions.forEach(condition => declare(condition.matches));
     });
     declare(specification.matches);
-    // A child specification declares labels of its own, at every depth.
-    const declareChildren = (projection: Projection) => {
-        if (projection.type === "composite") {
-            projection.components.forEach(component => {
-                if (component.type === "specification") {
-                    declare(component.matches);
-                    declareChildren(component.projection);
-                }
-            });
-        }
-    };
-    declareChildren(specification.projection);
     const name = (label: string): string => {
         const gate = gates.get(label);
         if (gate) {
