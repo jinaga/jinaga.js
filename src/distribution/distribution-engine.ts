@@ -7,7 +7,6 @@ import { Specification, isPathCondition, specificationIsIdentity } from "../spec
 import { intersectSpecificationWithDistributionRule } from "../specification/specification-intersection";
 import { FactReference, ReferencesByName, Storage, factReferenceEquals } from "../storage";
 import { assignment, correspondences, equivalent } from "./canonical-form";
-import { canAuthorizeByComposition } from "./distribution-composition";
 import { DistributionRules } from "./distribution-rules";
 
 export interface DistributionIntersectionBranch {
@@ -342,13 +341,11 @@ export class DistributionEngine {
       }
     }
 
-    // No single rule matched the target feed (or the user did not satisfy
-    // the matching rules). Try compositional authorization: if the target
-    // can be covered by a sequence of rules that each authorize the user,
-    // then the target is authorized.
-    if (await canAuthorizeByComposition(targetFeed, namedStart, user, this.distributionRules, this.store)) {
-      return { type: 'success' };
-    }
+    // No rule feed has the target's canonical form, or no rule that has one
+    // names the user. A feed is not covered by composing several rules: the
+    // rules' feeds that would cover parts of it can hold together what no
+    // one rule shares (jinaga-spec vectors `alias-beside-members` and
+    // `dropped-identity`).
 
     if (reasons.length === 0) {
       // No rule's shape matched the target at all. Run the diagnostic-only
@@ -430,11 +427,10 @@ export class DistributionEngine {
    * proceed as-is, or do we need to compose the spec with distribution
    * rules so it filters by an authorizing fact that hasn't arrived yet?
    *
-   * - If the user is already authorized (single rule or compositional
-   *   fallback), returns one passthrough branch with the original
-   *   spec/start — no work to do.
-   * - If one or more rules' share-specs match the target spec by canonical form
-   *   but the user doesn't currently satisfy any user-spec, returns one
+   * - If the user is already authorized, returns one passthrough branch
+   *   with the original spec/start — no work to do.
+   * - If one or more rules' share-specs match the target spec by canonical
+   *   form but the user doesn't currently satisfy any user-spec, returns one
    *   intersected branch *per* matching rule. The observer subscribes to
    *   all branches in parallel; a row is delivered when any branch's auth
    *   pattern fires (OR semantics).
@@ -459,7 +455,7 @@ export class DistributionEngine {
       return { branches: [{ start, specification }], intersected: false };
     }
 
-    // The user isn't authorized via any single rule or via composition. See
+    // The user isn't authorized by any rule. See
     // which rules' share-specs apply to the user's spec (one canonical
     // form) and have non-null user-specs — those are the rules whose
     // auth conditions become OR-branches.

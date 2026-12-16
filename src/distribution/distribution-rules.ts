@@ -92,12 +92,12 @@ export class DistributionRules {
  * Build the feeds of a distribution rule, refusing a specification that cannot
  * produce them.
  *
- * A rule enters a set that lives as long as the process does, and
- * `canAuthorizeByComposition` builds the skeleton of *every* rule's feeds each
- * time it authorizes a query. One rule that cannot be built therefore fails
- * authorization for queries that have nothing to do with it, so the rule is
- * rejected here, where the specification that carries the defect can still be
- * named.
+ * A rule enters a set that lives as long as the process does, and the
+ * near-miss diagnostic of `DistributionEngine` builds the skeleton of *every*
+ * rule's feeds each time it denies a query. One rule that cannot be built
+ * therefore fails distribution for queries that have nothing to do with it, so
+ * the rule is rejected here, where the specification that carries the defect
+ * can still be named.
  */
 function buildFeedsOfRule(specification: Specification): Specification[] {
   validateSpecificationOrThrow(specification, "The specification of a distribution rule");

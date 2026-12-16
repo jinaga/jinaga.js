@@ -521,6 +521,121 @@ describe("distribution by canonical forms", () => {
     });
   });
 
+  // fact-read/dropped-identity: The rule shares a group's documents that are
+  // in one of its archives (`e = d`) with the group's owner. Alice's proof
+  // drops `e = d`, and would return Mallory's document of group 5 in group 4's
+  // archive: its canonical form is not the rule's, so she is refused.
+  // jinaga.js drops `e = d` from the skeleton, and admits her
+  // (jinaga/jinaga.js#478). The rule's own specification is admitted
+  // (`archived-documents`).
+  describe("dropped-identity", () => {
+    const rules = [
+      rule(`
+        (g: Group) {
+            d: Document [
+                d->group: Group = g
+            ]
+            e: Document [
+                e->archive: Archive->group: Group = g
+                e = d
+            ]
+        } => e`,
+        `
+        (g: Group) {
+            u: Jinaga.User [
+                u = g->owner: Jinaga.User
+            ]
+        } => u`),
+    ];
+    const proof = `
+      (g: Group) {
+          d: Document [
+              d->group: Group = g
+          ]
+          e: Document [
+              e->archive: Archive->group: Group = g
+          ]
+      } => e`;
+    const facts: Fact[] = [
+      [100, "Jinaga.User", []],
+      [101, "Jinaga.User", []],
+      [102, "Jinaga.User", []],
+      [1, "Group", []],
+      [2, "Group", []],
+      [40, "Member", [["group", 1], ["user", 100]]],
+      [41, "Member", [["group", 2], ["user", 101]]],
+      [4, "Group", [["owner", 100]]],
+      [5, "Group", [["owner", 101]]],
+      [15, "Document", [["primary", 4], ["secondary", 5]]],
+      [6, "Archive", [["group", 4]]],
+      [16, "Document", [["group", 4], ["archive", 6]]],
+      [17, "Document", [["group", 5], ["archive", 6]]]
+    ];
+    it("refuses reader 100 with givens [4]", async () => {
+      expect(await decide(rules, proof, facts, [4], 100)).toBe("failure");
+    });
+  });
+
+  // fact-read/alias-beside-members: The rule shares a document's group's
+  // members with them: `(d: Document) { m: Member [m->group: Group = d->group:
+  // Group] } => m`, whose feed's tuple is `[m]`. Alice's proof writes the
+  // document again beside the members, `(d: Document) { x: Document [x = d] m:
+  // Member [m->group: Group = x->group: Group] } => m`: its feed's tuple holds
+  // the document, which the rule's does not, so the canonical forms differ and
+  // she is refused, though her projection names only `m`. jinaga.js's
+  // skeletons are equal, and it admits the feed.
+  describe("alias-beside-members", () => {
+    const rules = [
+      rule(`
+        (d: Document) {
+            m: Member [
+                m->group: Group = d->group: Group
+            ]
+        } => m`,
+        `
+        (d: Document) {
+            m: Member [
+                m->group: Group = d->group: Group
+                !E {
+                    r: Removal [
+                        r->member: Member = m
+                        !E {
+                            s: Restore [
+                                s->removal: Removal = r
+                            ]
+                        }
+                    ]
+                }
+            ]
+            u: Jinaga.User [
+                u = m->user: Jinaga.User
+            ]
+        } => u`),
+    ];
+    const proof = `
+      (d: Document) {
+          x: Document [
+              x = d
+          ]
+          m: Member [
+              m->group: Group = x->group: Group
+          ]
+      } => m`;
+    const facts: Fact[] = [
+      [100, "Jinaga.User", []],
+      [101, "Jinaga.User", []],
+      [102, "Jinaga.User", []],
+      [1, "Group", []],
+      [2, "Group", []],
+      [40, "Member", [["group", 1], ["user", 100]]],
+      [41, "Member", [["group", 2], ["user", 101]]],
+      [10, "Document", [["group", 1]]]
+    ];
+    it("refuses reader 100 with givens [10]", async () => {
+      expect(await decide(rules, proof, facts, [10], 100)).toBe("failure");
+    });
+  });
+
   // fact-read/sub-feed-not-covered: The only rule shares the authors of a
   // group's documents. The proof's feed, the group's documents, is a sub-feed
   // of it (jinaga.js's `skeletonContains`), but its canonical form is not the
