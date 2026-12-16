@@ -221,7 +221,7 @@ function freeIn(bound: string[], matches: Match[]): string[] {
  * refuse `(office, company [E { o [o->company = company, o = office] }]) { }`,
  * which this library parses and its storage conformance kit reads.
  */
-function usedGivens(given: SpecificationGiven[], matches: Match[]): SpecificationGiven[] {
+export function usedGivens(given: SpecificationGiven[], matches: Match[]): SpecificationGiven[] {
     const free = freeIn([], matches);
     return given.filter(g => free.includes(g.label.name));
 }
