@@ -1,7 +1,8 @@
 import { feedsOf } from "./feeds";
 import { Invalid } from "./invalid";
 import { freeLabels, usedGivens } from "./inverse-candidates";
-import { gatesOf } from "./place-givens";
+import { withDistinctLabels } from "./distinct-labels";
+import { gatesOf, placeGivens } from "./place-givens";
 import { Condition, ExistentialCondition, Match, PathCondition, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
 
 export class DisconnectedSpecificationError extends Invalid {
@@ -257,23 +258,30 @@ function describeSubgraphs(components: string[][], types: Map<string, string>): 
  * Refuse a specification whose labels are not connected, or one of whose feeds
  * would be the product of two chains that nothing in that feed joins.
  *
- * This decides `ConnectedDescendants` (`JinagaSpec/Connected.lean`, proved in
- * jinaga/jinaga-spec#57 and amended by jinaga/jinaga-spec#60), which
- * `buildFeeds` needs of its input. It has two clauses:
+ * This is what jinaga-spec asks of a read before it cuts its feeds
+ * (`Specification.isFeedBindable`, `JinagaSpec/Content.lean`, with the checks
+ * of `JinagaSpec/Connected.lean`). It has two clauses:
  *
- * 1. Each descendant, as a feed of the givens its matches use, is connected.
- * 2. Every feed `buildFeeds` emits is joined: its path conditions alone, the
- *    filters of its negative conditions dropped, join its matches and the
- *    givens they use, and it passes `isConnected`, so each filter's matches
- *    are joined to the feed.
+ * 1. Each descendant of the specification placed onto its givens and renamed
+ *    apart, as a feed of the givens its matches use, is connected
+ *    (`isConnectedEach`). The placed form is the one the feeds are cut from:
+ *    a condition on a given is a match there, joined to its given.
+ * 2. Every feed `feedsOf` cuts is joined (`isJoined`): its path conditions
+ *    alone, the filters of its negative conditions dropped, join its matches
+ *    and the givens they use, and it passes `isConnected`, so each filter's
+ *    matches are joined to the feed.
  *
- * The clause jinaga/jinaga-spec#60 dropped required every given to be used by
- * some descendant. A given no match uses contributes one row to every answer,
- * so it is no factor of a product, and nothing refuses a specification for it.
+ * A given no match uses contributes one row to every answer, so it is no
+ * factor of a product, and nothing refuses a specification for it
+ * (jinaga/jinaga-spec#60).
  *
  * Clause 2 is what says no feed is a product. A negative condition filters a
  * match, so `isConnected` counts every label a filter names as joined to that
  * match; dropping the filters is what reveals a feed that only a filter joins.
+ * An excluding feed carries the match its condition is written on, the
+ * matches it needs and those that grant access to it, so a condition whose
+ * match is joined to the rest only through a match that is neither makes
+ * that feed a product.
  */
 export function detectDisconnectedSpecification(specification: Specification): void {
     const disconnection = findDisconnection(specification);
@@ -285,12 +293,14 @@ export function detectDisconnectedSpecification(specification: Specification): v
 /** Where a specification breaks: the clause that refuses it, and the labels on either side. */
 type Disconnection =
     | { clause: "descendant"; index: number; components: string[][]; types: Map<string, string> }
-    | { clause: "product" | "filter"; components: string[][]; types: Map<string, string> };
+    | { clause: "product"; joinedByFilter: boolean; components: string[][]; types: Map<string, string> }
+    | { clause: "filter"; components: string[][]; types: Map<string, string> };
 
 function findDisconnection(specification: Specification): Disconnection | undefined {
-    const specifications = descendants(specification);
+    const specifications = descendants(withDistinctLabels(placeGivens(specification)));
 
-    // Clause 1: each descendant, as a feed of the givens its matches use, is connected.
+    // Clause 1: each descendant of the placed form, as a feed of the givens
+    // its matches use, is connected.
     for (let index = 0; index < specifications.length; index++) {
         const descendant = specifications[index];
         const { components, types } = componentsOf(asFeed(descendant.given, descendant.matches));
@@ -302,10 +312,10 @@ function findDisconnection(specification: Specification): Disconnection | undefi
     // Clause 2: every feed is joined, so no feed is the product of two chains.
     for (const feed of feedsOf(specification)) {
         const dropped = componentsOf(asFeed(feed.given, feed.matches.map(paths)));
-        if (dropped.components.length > 1) {
-            return { clause: "product", ...dropped };
-        }
         const whole = componentsOf(asFeed(feed.given, feed.matches));
+        if (dropped.components.length > 1) {
+            return { clause: "product", joinedByFilter: whole.components.length === 1, ...dropped };
+        }
         if (whole.components.length > 1) {
             return { clause: "filter", ...whole };
         }
@@ -314,17 +324,7 @@ function findDisconnection(specification: Specification): Disconnection | undefi
 }
 
 function describeDisconnection(specification: Specification, disconnection: Disconnection): string {
-    if (disconnection.clause === "descendant") {
-        const { index, components, types } = disconnection;
-        const scope = index === 0 ? "the specification" : "a child specification of the projection";
-        return "Disconnected specification detected. " +
-            describeSubgraphs(components, types) +
-            `Nothing joins them, so ${scope} would be the product of ${components.length} chains. ` +
-            `Join them with a path condition, or, if they are independent, keep them apart. ` +
-            independentParts;
-    }
-
-    // The feeds are cut from the placed form, renamed apart, so a feed may
+    // Both clauses read the placed form, renamed apart, so a component may
     // hold labels the author never wrote: gates, which stand for givens, and
     // renamed repeats. The refusal names the written labels instead.
     const written = writtenLabels(specification, disconnection.types);
@@ -332,26 +332,49 @@ function describeDisconnection(specification: Specification, disconnection: Disc
         disconnection.components.map(component => [...new Set(component.map(label => written.name(label)))]),
         written.types);
     const chains = disconnection.components.length;
+    const scope = disconnection.clause !== "descendant" ? "one feed of this specification"
+        : disconnection.index === 0 ? "the specification" : "a child specification of the projection";
+    if (disconnection.clause !== "filter") {
+        // Placing checks a condition that reads a given and no match on a
+        // gate bound to that given, so the condition can be what splits a
+        // descendant or a feed. Then the condition is what to change.
+        const culprits = culpritConditions(specification);
+        if (culprits.length > 0) {
+            return "Disconnected specification detected. " + subgraphs +
+                "A condition that reads a given and no match is checked on the given itself, ahead of every match, " +
+                `wherever it is written, so ${scope} would be the product of ${chains} chains. ` +
+                culprits.map(culprit => adviceFor(specification, culprit)).join(" ");
+        }
+    }
+    if (disconnection.clause === "descendant") {
+        return "Disconnected specification detected. " + subgraphs +
+            `Nothing joins them, so ${scope} would be the product of ${chains} chains. ` +
+            `Join them with a path condition, or, if they are independent, keep them apart. ` +
+            independentParts;
+    }
     if (disconnection.clause === "filter") {
         return "Disconnected specification detected. " + subgraphs +
             "One feed of this specification carries a negative condition whose matches are joined to nothing. " +
             "Give each match of the condition a path condition that names a label the feed binds.";
     }
-    const culprits = culpritConditions(specification);
-    if (culprits.length > 0) {
+    if (disconnection.joinedByFilter) {
         return "Disconnected specification detected. " + subgraphs +
-            "A condition that reads a given and no match is checked on the given itself, ahead of every match, " +
-            `wherever it is written, so one feed of this specification would be the product of ${chains} chains. ` +
-            culprits.map(culprit => adviceFor(specification, culprit)).join(" ");
+            `One feed of this specification joins them only through the filter of a negative condition, ` +
+            `so that feed would be the product of ${chains} chains. ` +
+            "A negative condition filters a match; it never joins two. " +
+            "Move the match the condition names into the condition, so the condition filters a join. " +
+            independentParts;
     }
+    // The feed that carries a negative condition's facts holds the match the
+    // condition is written on, the matches it names, and the matches that
+    // grant access to it. A match that joins those chains, but that the
+    // match holding the condition does not name, is not in that feed.
     return "Disconnected specification detected. " + subgraphs +
-        `One feed of this specification joins them only through the filter of a negative condition, ` +
-        `so that feed would be the product of ${chains} chains. ` +
-        "A negative condition filters a match; it never joins two. " +
-        "Move the match the condition names into the condition, so the condition filters a join. " +
-        "If a later match joins the two chains, write it before the match that holds the negative condition " +
-        "instead, so the chain the condition filters is joined by the time the condition applies: the two " +
-        "orders have the same results, and their feeds differ. " +
+        "The feed that carries the facts a negative condition reads holds the match the condition is written on, " +
+        "the matches that match names, and the matches that grant access to it: those that join a given it does not reach. " +
+        `Nothing among them joins the chains above, so that feed would be the product of ${chains} chains. ` +
+        "If a match joins them, give the match that holds the condition a path condition through it, " +
+        "so the feed carries it too. " +
         independentParts;
 }
 

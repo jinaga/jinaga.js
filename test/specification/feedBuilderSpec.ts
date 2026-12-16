@@ -121,15 +121,23 @@ describe("feed generator", () => {
         expect(feeds).toEqual(expectedFeeds);
     });
 
-    it("should attach a sibling negative existential to its own match after a positive existential", () => {
+    it("should filter by a sibling negative existential after the matches of a positive existential", () => {
         // Regression for jinaga/jinaga-replicator#52: a match carrying a
-        // positive existential (which is flattened into top-level matches)
-        // followed by a negative existential must keep the negative attached
-        // to the original match, not to the flattened positive match.
+        // positive existential (which is flattened into the feed's matches)
+        // followed by a negative existential must give feeds in which every
+        // label the negative existential names is bound before it.
+        //
+        // These are the feeds jinaga-spec's reference port cuts from this
+        // specification (`specificationFeeds` of `feedForm`, at the commit in
+        // conformance/jinaga-spec.ref). The filter goes on the last match of
+        // the feed so far, the tag the positive existential joins, where every
+        // label it names is bound, as the freeze's filter goes on the mirror
+        // in the vector `sibling-conditions`.
         const feeds = getFeeds(cases.siblingNegativeAfterPositive);
 
         const expectedFeeds: string[] = [
-            // Negating detector feed: tag (from the positive existential) and del.
+            // Excluding feed: the item, with the tag its positive existential
+            // joins, and the deletion.
             `(root: Root) {
                 item: Item [
                     item->root: Root = root
@@ -141,19 +149,18 @@ describe("feed generator", () => {
                     del->item: Item = item
                 ]
             }`,
-            // Main feed: the negative existential stays on item, while tag
-            // (the flattened positive existential) is a top-level match.
+            // Main feed: the item and its tag, filtered by the deletion.
             `(root: Root) {
                 item: Item [
                     item->root: Root = root
+                ]
+                tag: Tag [
+                    tag->item: Item = item
                     !E {
                         del: Deleted [
                             del->item: Item = item
                         ]
                     }
-                ]
-                tag: Tag [
-                    tag->item: Item = item
                 ]
             }`
         ];
@@ -239,70 +246,73 @@ describe("feed generator", () => {
     it("should deliver projection facts for a restored entity (basic delete/restore)", () => {
         // An entity deleted once and restored once should have its projection facts
         // delivered via feeds. The feed set must include a tuple (tenant, event, d, r, name).
+        //
+        // These are the feeds jinaga-spec's reference port cuts from this
+        // specification (`specificationFeeds` of `feedForm`, at the commit in
+        // conformance/jinaga-spec.ref). The vector `not-exists-restored`
+        // states the same feeds for the same read with its projection written
+        // as a match: the excluding feed of the deletion is not filtered by
+        // the restoration, since a restoring feed delivers what it would
+        // filter out.
         const feeds = getFeeds(cases.deleteAndRestoreWithProjection);
 
         const expectedFeeds: string[] = [
-            // Restore detector — bare join (parity 2, even: restoring feed)
+            // Excluding feed: the deletion, unfiltered.
             `(tenant: Tenant) {
                 event: Event [
                     event->tenant: Tenant = tenant
                 ]
                 d: EventDelete [
                     d->event: Event = event
-                ]
-                r: EventRestore [
-                    r->eventDelete: EventDelete = d
                 ]
             }`,
-            // Restoring delivery feed — EventName for events with a delete+restore pair
+            // Main event feed, filtered by the deletion.
             `(tenant: Tenant) {
                 event: Event [
                     event->tenant: Tenant = tenant
+                    !E {
+                        d: EventDelete [
+                            d->event: Event = event
+                        ]
+                    }
                 ]
-                d: EventDelete [
-                    d->event: Event = event
-                ]
-                r: EventRestore [
-                    r->eventDelete: EventDelete = d
+            }`,
+            // EventName feed, filtered by the deletion.
+            `(tenant: Tenant) {
+                event: Event [
+                    event->tenant: Tenant = tenant
+                    !E {
+                        d: EventDelete [
+                            d->event: Event = event
+                        ]
+                    }
                 ]
                 name: EventName [
                     name->event: Event = event
                 ]
             }`,
-            // Un-restored delete detector (parity 1, odd: hiding feed)
+            // Restoring feed: the deletion and its restoration.
             `(tenant: Tenant) {
                 event: Event [
                     event->tenant: Tenant = tenant
                 ]
                 d: EventDelete [
                     d->event: Event = event
-                    !E {
-                        r: EventRestore [
-                            r->eventDelete: EventDelete = d
-                        ]
-                    }
+                ]
+                r: EventRestore [
+                    r->eventDelete: EventDelete = d
                 ]
             }`,
-            // Main event feed with simplified condition
+            // Restoring delivery feed: EventName for events with a delete+restore pair.
             `(tenant: Tenant) {
                 event: Event [
                     event->tenant: Tenant = tenant
-                    !E {
-                        d: EventDelete [
-                            d->event: Event = event
-                        ]
-                    }
                 ]
-            }`,
-            // EventName feed with simplified condition
-            `(tenant: Tenant) {
-                event: Event [
-                    event->tenant: Tenant = tenant
-                    !E {
-                        d: EventDelete [
-                            d->event: Event = event
-                        ]
-                    }
+                d: EventDelete [
+                    d->event: Event = event
+                ]
+                r: EventRestore [
+                    r->eventDelete: EventDelete = d
                 ]
                 name: EventName [
                     name->event: Event = event
