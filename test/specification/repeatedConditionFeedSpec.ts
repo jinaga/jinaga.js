@@ -1,5 +1,6 @@
 import { DistributionRules, MemoryStore, Specification, SpecificationParser, buildFeeds } from "@src";
 import { DistributionEngine } from "../../src/distribution/distribution-engine";
+import { collapseRepeatedConditions } from "../../src/specification/collapse";
 
 // A condition written twice on one match means what it means written once
 // (#484). `buildFeeds` used to cut each writing into its own feeds: a negative
@@ -201,6 +202,71 @@ const undeletedUnarchived = parse(`
         ]
     } => d`);
 
+// A positive and a negative condition with the same body are not a repeat.
+const undeletedAndDeleted = parse(`
+    (g: Group) {
+        d: Document [
+            d->group: Group = g
+            !E {
+                x: Deleted [
+                    x->document: Document = d
+                ]
+            }
+            E {
+                y: Deleted [
+                    y->document: Document = d
+                ]
+            }
+        ]
+    } => d`);
+
+// Two conditions that differ only by which document of the same type they
+// read are not a repeat: one asks for a link from the second document to the
+// first, the other for a link from the second document to itself.
+const unlinkedTwoWays = parse(`
+    (g: Group) {
+        d: Document [
+            d->group: Group = g
+        ]
+        d2: Document [
+            d2->group: Group = g
+            !E {
+                x: Link [
+                    x->from: Document = d2
+                    x->to: Document = d
+                ]
+            }
+            !E {
+                y: Link [
+                    y->from: Document = d2
+                    y->to: Document = d2
+                ]
+            }
+        ]
+    } => {
+        first = d
+        second = d2
+    }`);
+
+const unlinkedToFirst = parse(`
+    (g: Group) {
+        d: Document [
+            d->group: Group = g
+        ]
+        d2: Document [
+            d2->group: Group = g
+            !E {
+                x: Link [
+                    x->from: Document = d2
+                    x->to: Document = d
+                ]
+            }
+        ]
+    } => {
+        first = d
+        second = d2
+    }`);
+
 describe("feeds of a specification that repeats a condition", () => {
     it("cut a negative condition written twice into the feeds of it written once", () => {
         expect(buildFeeds(undeleted)).toHaveLength(2);
@@ -226,6 +292,15 @@ describe("feeds of a specification that repeats a condition", () => {
 
     it("keep two negative conditions that read different facts", () => {
         expect(buildFeeds(undeletedUnarchived)).toHaveLength(3);
+    });
+
+    it("keep a positive and a negative condition with the same body", () => {
+        const conditions = collapseRepeatedConditions(undeletedAndDeleted).matches[0].conditions;
+        expect(conditions.filter(c => c.type === "existential").map(c => c.type === "existential" && c.exists)).toEqual([false, true]);
+    });
+
+    it("keep two conditions that differ only by which document they read", () => {
+        expect(buildFeeds(unlinkedTwoWays).length).toBeGreaterThan(buildFeeds(unlinkedToFirst).length);
     });
 });
 
