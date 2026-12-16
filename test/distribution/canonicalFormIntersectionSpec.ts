@@ -1,4 +1,4 @@
-import { DistributionEngine, DistributionRules, FactEnvelope, FactReference, MemoryStore, Specification, SpecificationParser } from "@src";
+import { DistributionEngine, DistributionRules, FactEnvelope, FactReference, MemoryStore, Specification, SpecificationParser, intersectSpecificationWithDistributionRule } from "@src";
 
 // intersectForSubscribe lifts a rule's user query into the reader's
 // specification when the reader is not yet authorized, so that the
@@ -246,5 +246,114 @@ describe("intersection by canonical forms", () => {
       const result = await subscribe(share, user, facts, reader, [4], 100);
       expect(result.intersected).toBe(false);
     });
+  });
+});
+
+// A given condition is part of the specification it is written in. The
+// intersected specification keeps the reader's given conditions, and carries
+// each condition the rule's user query writes on a given onto the reader's
+// given that the rule's given takes, so the branch admits exactly the users
+// the user query names when canDistributeTo reads it.
+describe("given conditions in intersection", () => {
+  const share = `
+    (a: Group) {
+        d: Document [
+            d->group: Group = a
+        ]
+    } => d`;
+  // The members of a group that is not banned.
+  const user = `
+    (a: Group [
+        !E {
+            b: Ban [
+                b->group: Group = a
+            ]
+        }
+    ]) {
+        m: Member [
+            m->group: Group = a
+        ]
+        u: Jinaga.User [
+            u = m->user: Jinaga.User
+        ]
+    } => u`;
+  const facts: Fact[] = [
+    [100, "Jinaga.User", []],
+    [4, "Group", []],
+    [15, "Document", [["group", 4]]]
+  ];
+  const membership: Fact[] = [[30, "Member", [["group", 4], ["user", 100]]]];
+  const ban: Fact[] = [[40, "Ban", [["group", 4]]]];
+
+  for (const name of ["a", "x"]) {
+    const reader = `
+      (${name}: Group) {
+          d: Document [
+              d->group: Group = ${name}
+          ]
+      } => d`;
+
+    describe(`a reader whose given is named ${name}`, () => {
+      it("delivers no document to a member of a banned group", async () => {
+        const result = await subscribe(share, user, [...facts, ...ban], reader, [4], 100, membership);
+        expect(result.intersected).toBe(true);
+        expect(result.hashes).not.toContain("15");
+      });
+
+      it("delivers the document to a member of a group that is not banned", async () => {
+        const result = await subscribe(share, user, facts, reader, [4], 100, membership);
+        expect(result.intersected).toBe(true);
+        expect(result.hashes).toContain("15");
+      });
+    });
+  }
+
+  it("keeps the reader's own given conditions", async () => {
+    // The reader excludes a hidden group. Read directly, it returns nothing
+    // for group 4; the intersected specification must too, whoever is named.
+    const userOfGroup = `
+      (a: Group) {
+          m: Member [
+              m->group: Group = a
+          ]
+          u: Jinaga.User [
+              u = m->user: Jinaga.User
+          ]
+      } => u`;
+    const reader = parse(`
+      (x: Group [
+          !E {
+              h: Hidden [
+                  h->group: Group = x
+              ]
+          }
+      ]) {
+          d: Document [
+              d->group: Group = x
+          ]
+      } => d`);
+    const all: Fact[] = [
+      ...facts,
+      [30, "Member", [["group", 4], ["user", 100]]],
+      [50, "Hidden", [["group", 4]]]
+    ];
+    const types = new Map(all.map(([id, type]) => [id, type]));
+    const ref = (id: number): FactReference => ({ type: types.get(id)!, hash: String(id) });
+    const store = new MemoryStore();
+    await store.save(all.map(([id, type, predecessors]) => ({
+      fact: { type, hash: String(id), predecessors: Object.fromEntries(predecessors.map(([role, p]) => [role, ref(p)])), fields: {} },
+      signatures: []
+    })));
+    const intersected = intersectSpecificationWithDistributionRule(reader, parse(userOfGroup), { a: "x" });
+    const rows = await store.read([ref(4), ref(100)], intersected);
+    expect(rows).toHaveLength(0);
+    // The same specification without the hidden group delivers the document,
+    // so the empty result is the given condition's.
+    const unhidden = new MemoryStore();
+    await unhidden.save(all.filter(([id]) => id !== 50).map(([id, type, predecessors]) => ({
+      fact: { type, hash: String(id), predecessors: Object.fromEntries(predecessors.map(([role, p]) => [role, ref(p)])), fields: {} },
+      signatures: []
+    })));
+    expect(await unhidden.read([ref(4), ref(100)], intersected)).toHaveLength(1);
   });
 });

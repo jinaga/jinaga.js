@@ -162,7 +162,8 @@ export const DISTRIBUTION_USER_LABEL = "distributionUser";
  *
  * Mechanic: add a synthetic `distributionUser` given (a `Jinaga.User`), then
  * lift the rule's user-spec matches into the target spec as top-level
- * matches (alpha-renamed to avoid collisions). Pin the rule's projected
+ * matches (alpha-renamed to avoid collisions), and the conditions it writes
+ * on its givens onto the target's givens in their place. Pin the rule's projected
  * user label to `distributionUser` with an extra path condition; if the
  * rule projects a given directly, synthesize an in-spec equality match.
  *
@@ -238,6 +239,7 @@ export function intersectSpecificationWithDistributionRule(
                 });
             });
         }
+        spec.given.forEach(g => g.conditions.forEach(c => visitMatches(c.matches)));
         visitMatches(spec.matches);
         if (spec.projection.type === "fact" || spec.projection.type === "field" || spec.projection.type === "hash") {
             originalLabels.add(spec.projection.label);
@@ -275,6 +277,12 @@ export function intersectSpecificationWithDistributionRule(
         }
     }
     collectRuleUnknowns(ruleSpecification.matches);
+    // A condition the rule writes on a given binds unknowns too.
+    for (const given of ruleSpecification.given) {
+        for (const condition of given.conditions) {
+            collectRuleUnknowns(condition.matches);
+        }
+    }
     const mapping: Record<string, string> = {};
     for (const unknown of ruleUnknowns) {
         let newName = "dist_" + unknown;
@@ -360,9 +368,18 @@ export function intersectSpecificationWithDistributionRule(
         conditions: []
     };
 
+    // Each given keeps its own conditions and takes those the rule writes on
+    // the rule's given in its place, so the branch admits exactly the users
+    // the rule's user query names when it is read directly.
     return {
         given: [
-            ...specification.given,
+            ...specification.given.map((given, i) => {
+                const ruleConditions = transformedRuleSpec.given[i].conditions;
+                return ruleConditions.length === 0 ? given : {
+                    label: given.label,
+                    conditions: [...given.conditions, ...ruleConditions]
+                };
+            }),
             distributionUserGiven
         ],
         // Lifted matches go before the original spec matches so the auth
@@ -377,7 +394,8 @@ export function intersectSpecificationWithDistributionRule(
  * The rule's user specification with its givens bound to the
  * specification's: `givenMapping` takes the name of each of the rule's
  * givens to the name of the specification's given it takes. The result has
- * the specification's givens, in its order, and the rule's matches with each
+ * the specification's givens, in its order, each with the conditions the
+ * rule writes on the givens that take it, and the rule's matches with each
  * given renamed. Its unknowns are renamed apart from every label of both, so
  * that renaming a given cannot capture one; the intersection renames them
  * again. A rule given the mapping leaves out has no fact, so it is refused.
@@ -396,9 +414,6 @@ function bindRuleGivens(
         if (given.label.type !== ruleGiven.label.type) {
             throw new Error("The givens in the rule specification must have the same types as the givens in the original specification.");
         }
-        if (ruleGiven.conditions.length > 0) {
-            throw new Error("The givens in the rule specification must not have conditions.");
-        }
     }
     const taken = new Set<string>([
         ...specification.given.map(g => g.label.name),
@@ -415,6 +430,9 @@ function bindRuleGivens(
         }
     }
     collect(ruleSpecification.matches);
+    for (const g of ruleSpecification.given) {
+        for (const c of g.conditions) collect(c.matches);
+    }
     const mapping: Record<string, string> = {};
     for (const g of ruleSpecification.given) {
         mapping[g.label.name] = givenMapping[g.label.name];
@@ -431,8 +449,15 @@ function bindRuleGivens(
         mapping[unknown] = candidate;
     }
     const renamed = alphaTransform(ruleSpecification, mapping);
+    // Each condition the rule writes on a given moves, renamed, to the
+    // specification's given that the rule's given takes.
     return {
-        given: specification.given.map(g => ({ label: g.label, conditions: [] })),
+        given: specification.given.map(g => ({
+            label: g.label,
+            conditions: renamed.given
+                .filter(r => r.label.name === g.label.name)
+                .flatMap(r => r.conditions)
+        })),
         matches: renamed.matches,
         projection: renamed.projection
     };
