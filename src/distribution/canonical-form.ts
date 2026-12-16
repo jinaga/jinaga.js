@@ -269,17 +269,85 @@ function canon(outer: string[], F: Form): [string[], Key] {
  * types that no symmetry relates is never returned (`swapped-givens`).
  */
 export function correspondences(s: Specification, t: Specification): Pairs[] {
-    if (!(canonical(s) && canonical(t))) {
-        return [];
-    }
-    const F = form(s);
-    const G = form(t);
-    return bijections(usedGiven(s), usedGiven(t)).filter(gamma =>
-        keyEq(canon(gamma.map(p => p[0]), F)[1], canon(gamma.map(p => p[1]), G)[1]));
+    return correspondencesOf(prepare(s), prepare(t));
 }
 
 /** The specifications are equivalent (`Specification.equivalent`). */
 export const equivalent = (s: Specification, t: Specification): boolean => correspondences(s, t).length > 0;
+
+/**
+ * A specification made ready for `correspondencesOf`: whether it can be put
+ * in canonical form, its used givens, its form, a summary that equivalent
+ * specifications share, and its canonical key under each order of its givens
+ * asked for so far. Preparing a specification once lets a caller compare it
+ * with many others without recomputing any of these.
+ */
+export interface Prepared {
+    readonly canonical: boolean;
+    readonly givens: Label[];
+    readonly form: Form;
+    readonly summary: string;
+    readonly keys: Map<string, Key>;
+}
+
+export function prepare(s: Specification): Prepared {
+    if (!canonical(s)) {
+        return { canonical: false, givens: [], form: { exists: true, nodes: [], typed: [], edges: [], conds: [] }, summary: "", keys: new Map() };
+    }
+    const givens = usedGiven(s);
+    const F = form(s);
+    return {
+        canonical: true,
+        givens,
+        form: F,
+        summary: JSON.stringify([givens.map(g => g.type).sort(), formSummary(F)]),
+        keys: new Map()
+    };
+}
+
+/**
+ * A summary of a form that is a function of its canonical key, whatever the
+ * order of its givens: the types of its nodes, the sets of the types of its
+ * typed facts and of the roles of its edges, each edge's roles in either
+ * direction, and the set of its conditions' summaries. Forms with different
+ * summaries have different keys, so they have no correspondence; forms with
+ * one summary may still differ.
+ */
+function formSummary(F: Form): unknown[] {
+    const set = (xs: string[]) => Array.from(new Set(xs)).sort();
+    const roles = (rs: Role[]) => rs.map(r => `${r.predecessorType}.${r.name}`).join("/");
+    return [
+        F.exists,
+        F.nodes.map(l => l.type).sort(),
+        set(F.typed.map(l => l.type)),
+        set(F.edges.map(e => [roles(e[1].rolesLeft), roles(e[1].rolesRight)].sort().join("|"))),
+        set(F.conds.map(c => JSON.stringify(formSummary(c))))
+    ];
+}
+
+/** The canonical key of a prepared specification inside its givens in the order `outer`, computed once. */
+function keyOf(p: Prepared, outer: string[]): Key {
+    const memo = outer.join("\u0000");
+    let key = p.keys.get(memo);
+    if (key === undefined) {
+        key = canon(outer, p.form)[1];
+        p.keys.set(memo, key);
+    }
+    return key;
+}
+
+/**
+ * The correspondences of two prepared specifications: those of
+ * `correspondences`. Specifications whose summaries differ have none, so they
+ * are refused before any bijection is tried.
+ */
+export function correspondencesOf(p: Prepared, q: Prepared): Pairs[] {
+    if (!(p.canonical && q.canonical) || p.summary !== q.summary) {
+        return [];
+    }
+    return bijections(p.givens, q.givens).filter(gamma =>
+        keyEq(keyOf(p, gamma.map(x => x[0])), keyOf(q, gamma.map(x => x[1]))));
+}
 
 /**
  * The facts a correspondence `gamma` gives the givens of the second

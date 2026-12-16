@@ -6,7 +6,7 @@ import { EdgeDescription, FactDescription, NotExistsConditionDescription, Skelet
 import { Specification, isPathCondition, specificationIsIdentity } from "../specification/specification";
 import { intersectSpecificationWithDistributionRule } from "../specification/specification-intersection";
 import { FactReference, ReferencesByName, Storage, factReferenceEquals } from "../storage";
-import { assignment, correspondences, equivalent } from "./canonical-form";
+import { Prepared, assignment, correspondencesOf, prepare } from "./canonical-form";
 import { DistributionRules } from "./distribution-rules";
 
 export interface DistributionIntersectionBranch {
@@ -248,6 +248,7 @@ export class DistributionEngine {
 
   private async canDistributeTo(targetFeed: Specification, namedStart: ReferencesByName, user: FactReference | null): Promise<PerFeedResult> {
     const targetGivens = new Map<string, FactReference>(targetFeed.given.map(g => [g.label.name, namedStart[g.label.name]]));
+    const target = prepare(targetFeed);
     const reasons: string[] = [];
     for (const rule of this.distributionRules.rules) {
       for (const ruleFeed of rule.feeds) {
@@ -260,7 +261,7 @@ export class DistributionEngine {
         // The user query is run under those assignments only: every one the
         // form's symmetries relate, and never another assignment of givens
         // of the same type (#477).
-        for (const gamma of correspondences(targetFeed, ruleFeed)) {
+        for (const gamma of correspondencesOf(target, preparedFeed(ruleFeed))) {
           // If this rule applies to any user, then we can distribute.
           if (rule.user === null) {
             return {
@@ -485,6 +486,22 @@ export class DistributionEngine {
 }
 
 /**
+ * Each rule feed's canonical form, summary and keys, prepared the first time
+ * the feed is compared and kept while the feed lives. A rule's feeds do not
+ * change once `DistributionRules` builds them.
+ */
+const preparedFeeds = new WeakMap<Specification, Prepared>();
+
+function preparedFeed(ruleFeed: Specification): Prepared {
+  let prepared = preparedFeeds.get(ruleFeed);
+  if (prepared === undefined) {
+    prepared = prepare(ruleFeed);
+    preparedFeeds.set(ruleFeed, prepared);
+  }
+  return prepared;
+}
+
+/**
  * A rule's user specification, and the given of the target specification
  * that each of its givens takes.
  */
@@ -518,6 +535,7 @@ function findRulesForIntersection(
   targetFeeds: Specification[]
 ): RuleIntersection[] {
   const typeOfGiven = new Map(specification.given.map(g => [g.label.name, g.label.type]));
+  const targets = targetFeeds.map(prepare);
   const matches: RuleIntersection[] = [];
   for (const rule of distributionRules.rules) {
     const user = rule.user;
@@ -525,8 +543,8 @@ function findRulesForIntersection(
     if (user.given.length !== rule.specification.given.length) continue;
     const seen = new Set<string>();
     for (const ruleFeed of rule.feeds) {
-      for (const targetFeed of targetFeeds) {
-        for (const gamma of correspondences(targetFeed, ruleFeed)) {
+      for (const target of targets) {
+        for (const gamma of correspondencesOf(target, preparedFeed(ruleFeed))) {
           // gamma pairs a target given with a rule given; read it backwards.
           const targetOf = new Map<string, string>();
           for (const [targetName, ruleName] of gamma) {
