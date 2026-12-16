@@ -1,6 +1,7 @@
 import { FactReference, ProjectedResult, Specification, SpecificationParser, Trace } from "@src";
 import { FactManager } from "../../src/managers/factManager";
-import { CachedFeeds } from "../../src/managers/NetworkManager";
+import { CachedFeeds, DEFAULT_FEED_REFRESH_INTERVAL_SECONDS } from "../../src/managers/NetworkManager";
+import { FeedTimeoutError } from "../../src/util/errors";
 import { WakingSubscription } from "../../src/observer/waking-subscription";
 
 // The request loop of a subscription waiting for a rule to name its reader.
@@ -67,6 +68,13 @@ class RecordingFactManager {
     async name() {
         await Promise.all(Array.from(this.listeners).map(listener => listener.onResult(namesReader)));
     }
+}
+
+/** A request the feed timeout cut short, handled so it is not reported as unhandled before it is read. */
+function timedOut(): Answer {
+    const answer: Answer = Promise.reject(new FeedTimeoutError("Timed out after 10 ms", 10));
+    answer.catch(() => { });
+    return answer;
 }
 
 function waking(factManager: RecordingFactManager, feedTimeoutMs?: number) {
@@ -146,5 +154,50 @@ describe("WakingSubscription", () => {
 
         expect(factManager.listeners.size).toBe(0);
         subscription.stop();
+    });
+
+    describe("after a wake-up's request fails", () => {
+        beforeEach(() => {
+            jest.useFakeTimers();
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        it("retries, because the wake-up will not fire again", async () => {
+            const factManager = new RecordingFactManager();
+            factManager.answerWith(Promise.resolve(null));
+            factManager.answerWith(timedOut());
+            factManager.answerWith(Promise.resolve({ feeds: ["feed"], decisions: [] }));
+            const { subscription, subscribed } = waking(factManager, 10);
+
+            await subscription.open();
+            await factManager.name();
+            expect(factManager.timeouts).toHaveLength(2);
+            expect(subscribed).toEqual([]);
+
+            // The waits back off to the feed refresh interval at most.
+            await jest.advanceTimersByTimeAsync(DEFAULT_FEED_REFRESH_INTERVAL_SECONDS * 2000);
+
+            expect(factManager.timeouts).toEqual([10, 10, 10]);
+            expect(subscribed).toEqual([["feed"]]);
+            subscription.stop();
+        });
+
+        it("stops retrying when stopped", async () => {
+            const factManager = new RecordingFactManager();
+            factManager.answerWith(Promise.resolve(null));
+            factManager.answerWith(timedOut());
+            const { subscription } = waking(factManager, 10);
+
+            await subscription.open();
+            await factManager.name();
+            subscription.stop();
+            await jest.advanceTimersByTimeAsync(DEFAULT_FEED_REFRESH_INTERVAL_SECONDS * 2000);
+
+            expect(factManager.timeouts).toHaveLength(2);
+            expect(jest.getTimerCount()).toBe(0);
+        });
     });
 });

@@ -180,12 +180,25 @@ function validateFeedTimeout(feedTimeoutMs: number | undefined) {
     }
 }
 
+/**
+ * The replicator refused the `POST /feeds` of a subscription waiting for a rule
+ * to name its reader. Raised only on that request, so that a 403 from a feed's
+ * page or from `/load`, after `/feeds` accepted, is still an error.
+ */
+class FeedsRefused extends Error {
+    constructor(readonly refusal: ForbiddenError) {
+        super(refusal.message);
+        this.name = 'FeedsRefused';
+        Object.setPrototypeOf(this, FeedsRefused.prototype);
+    }
+}
+
 async function refusedAsNull<T>(operation: Promise<T>): Promise<T | null> {
     try {
         return await operation;
     }
     catch (e) {
-        if (e instanceof ForbiddenError) {
+        if (e instanceof FeedsRefused) {
             return null;
         }
         throw e;
@@ -471,13 +484,13 @@ export class NetworkManager {
 
     /**
      * Fetch as `fetch` does, for a subscription that waits for a rule to name
-     * its reader. A refusal (`ForbiddenError`) is the answer it is waiting
-     * on, not a failed load: it resolves to `null` and reaches neither the
+     * its reader. A refusal of its `POST /feeds` (`ForbiddenError`) is the
+     * answer it is waiting on, not a failed load: it resolves to `null` and reaches neither the
      * load-error channel nor the caller as an error. Every other error is
      * reported as `fetch` reports it.
      */
     async fetchUnlessRefused(start: FactReference[], specification: Specification): Promise<FeedDecision[] | null> {
-        return await this.trackLoad(() => refusedAsNull(this.fetchFeeds(start, specification)));
+        return await this.trackLoad(() => refusedAsNull(this.fetchFeeds(start, specification, true)));
     }
 
     /**
@@ -501,9 +514,9 @@ export class NetworkManager {
         return await this.trackLoad(() => this.fetchFeeds(start, specification));
     }
 
-    private async fetchFeeds(start: FactReference[], specification: Specification): Promise<FeedDecision[]> {
+    private async fetchFeeds(start: FactReference[], specification: Specification, waiting = false): Promise<FeedDecision[]> {
         const reducedSpecification = reduceSpecification(specification);
-        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification);
+        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification, waiting);
 
         // Fork to fetch from each feed.
         const promises = feeds.map(feed => {
@@ -568,16 +581,16 @@ export class NetworkManager {
      */
     async subscribeUnlessRefused(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds | null> {
         validateFeedTimeout(feedTimeoutMs);
-        return await this.trackLoad(() => refusedAsNull(this.subscribeToFeeds(start, specification, feedTimeoutMs)));
+        return await this.trackLoad(() => refusedAsNull(this.subscribeToFeeds(start, specification, feedTimeoutMs, true)));
     }
 
-    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
+    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number, waiting = false): Promise<CachedFeeds> {
         const reducedSpecification = reduceSpecification(specification);
         const deadline: FeedDeadline | undefined = feedTimeoutMs === undefined
             ? undefined
             : { at: Date.now() + feedTimeoutMs, timeoutMs: feedTimeoutMs };
         const { feeds, decisions } = await this.withDeadline(
-            this.getFeedsFromCache(start, reducedSpecification), deadline,
+            this.getFeedsFromCache(start, reducedSpecification, waiting), deadline,
             "register the feeds for a subscription");
 
         const subscribers = feeds.map(feed => {
@@ -662,13 +675,27 @@ export class NetworkManager {
         }
     }
 
-    private async getFeedsFromCache(start: FactReference[], specification: Specification): Promise<CachedFeeds> {
+    /**
+     * `waiting` marks the request of a subscription that waits for a rule to
+     * name its reader: a refusal of this request, and only of this one, is then
+     * raised as `FeedsRefused` for `refusedAsNull` to recognize.
+     */
+    private async getFeedsFromCache(start: FactReference[], specification: Specification, waiting = false): Promise<CachedFeeds> {
         const hash = getSpecificationHash(start, specification);
         const entry = this.feedsCache.get(hash);
         if (entry) {
             return entry.cached;
         }
-        const response = await this.network.feeds(start, specification);
+        let response: FeedsResponse;
+        try {
+            response = await this.network.feeds(start, specification);
+        }
+        catch (e) {
+            if (waiting && e instanceof ForbiddenError) {
+                throw new FeedsRefused(e);
+            }
+            throw e;
+        }
         // Old replicators omit `decisions`; normalize to an empty array so every
         // downstream diagnostic channel is simply inert rather than undefined.
         const cachedFeeds: CachedFeeds = {

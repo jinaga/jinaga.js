@@ -361,6 +361,48 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             expect(network.served).toEqual([]);
         });
 
+        // Only the refusal of `POST /feeds` is the answer a waiting
+        // subscription waits on. A 403 from a feed's page comes after the
+        // replicator accepted the feeds, and is an error like any other.
+        it("does not hide a refused feed page behind the wait", async () => {
+            class PageRefusingNetwork implements Network {
+                async feeds(): Promise<FeedsResponse> {
+                    return { feeds: ["feed-one"] };
+                }
+                async fetchFeed(): Promise<FeedResponse> {
+                    throw new ForbiddenError("Not authorized: the page", null);
+                }
+                streamFeed(feed: string, bookmark: string, onResponse: (factReferences: FactReference[], nextBookmark: string) => Promise<void>): () => void {
+                    void onResponse([], bookmark);
+                    return () => { };
+                }
+                async load(): Promise<FactEnvelope[]> {
+                    return [];
+                }
+                // Two branches, so the subscription is intersected and waits.
+                async intersectForSubscribe(start: FactReference[], specification: Specification) {
+                    return [{ start, specification }, { start, specification }];
+                }
+            }
+            const store = new MemoryStore();
+            const j = new Jinaga(new AuthenticationNoOp(), new FactManager(
+                new PassThroughFork(store), new ObservableSource(store), store, new PageRefusingNetwork(), []),
+                new SyncStatusNotifier());
+            await j.fact(groupA);
+            const errors: string[] = [];
+            j.onError(message => errors.push(message));
+            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
+            try {
+                await observer.loaded();
+                expect(errors).toEqual([]);
+                await expect(observer.refresh()).rejects.toThrow(/the page/);
+            }
+            finally {
+                observer.stop();
+            }
+            expect(errors).toHaveLength(1);
+        });
+
         it("is still reported when no rule could ever name the reader", async () => {
             const { j } = await replica(alice, [alice, groupA, aliceInA, document, comment]);
             const errors: string[] = [];

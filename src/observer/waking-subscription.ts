@@ -1,6 +1,8 @@
 import { DistributionIntersectionBranch } from "../distribution/distribution-engine";
 import { FeedDecision } from "../http/messages";
+import { RetryWaits, resolveRetrySchedule } from "../http/retry";
 import { FactManager } from "../managers/factManager";
+import { DEFAULT_FEED_REFRESH_INTERVAL_SECONDS } from "../managers/NetworkManager";
 import { InverseListener } from "../observable/observable";
 import { exactInverses } from "../specification/inverse-candidates";
 import { Specification } from "../specification/specification";
@@ -49,6 +51,15 @@ export class WakingSubscription {
      */
     private asking: Promise<void> | null = null;
     private askAgain = false;
+    /**
+     * After a wake-up's request fails with anything but a refusal -- a slow
+     * replicator, a dropped connection -- the wake-up that prompted it will not
+     * fire again, so the subscription retries on its own. The waits back off
+     * to the feed refresh interval, the ceiling the feed stream's reconnect
+     * climbs to, and start over once a request is answered.
+     */
+    private retryWaits: RetryWaits | null = null;
+    private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
     /**
      * @param feedTimeoutMs bounds every request, the first and each one a
@@ -99,6 +110,10 @@ export class WakingSubscription {
 
     stop() {
         this.stopped = true;
+        if (this.retryTimer !== undefined) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = undefined;
+        }
         this.removeListeners();
         if (this.feeds.length > 0) {
             this.factManager.unsubscribe(this.feeds);
@@ -144,10 +159,32 @@ export class WakingSubscription {
         }
         try {
             await this.ask();
+            this.retryWaits = null;
         }
         catch (e) {
-            Trace.error(`[WakingSubscription] Could not subscribe after a wake-up: ${e}`);
+            // The load-error channel has already reported it.
+            Trace.warn(`[WakingSubscription] Could not subscribe after a wake-up, will retry: ${e}`);
+            this.scheduleRetry();
         }
+    }
+
+    private scheduleRetry() {
+        if (this.stopped || this.subscribed || this.retryTimer !== undefined) {
+            return;
+        }
+        if (this.retryWaits === null) {
+            this.retryWaits = new RetryWaits(resolveRetrySchedule(undefined, {
+                maxDelayMs: DEFAULT_FEED_REFRESH_INTERVAL_SECONDS * 1000,
+                // Without a budget the waits never run out: a subscription
+                // keeps trying for as long as it is open.
+                timeoutMs: 0
+            }));
+        }
+        const delayMs = this.retryWaits.next() ?? DEFAULT_FEED_REFRESH_INTERVAL_SECONDS * 1000;
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = undefined;
+            void this.wake();
+        }, delayMs);
     }
 
     /**
