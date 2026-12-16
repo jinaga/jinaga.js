@@ -97,6 +97,34 @@ export function wellFormedErrors(specification: Specification): string[] {
 }
 
 /**
+ * Report a name that more than one given declares
+ * (jinaga-spec's `Specification.givensNamedOnce`).
+ *
+ * This is not part of {@link wellFormedErrors}: jinaga-spec's `WellFormed`
+ * does not ask it, and its well-formedness vector `given-named-twice` expects
+ * such a specification to be well formed. What asks it is binding a reader's
+ * specification (`Specification.isFeedBindable`, which RR-1's `Proof.bound`
+ * checks), because the rule side's theorem (`Policy.shares_bound`) assumes
+ * each given is named once: with two givens of one name, which fact a match
+ * joined to that name starts from depends on how givens are bound. Call it
+ * wherever a reader's specification enters. `SpecificationParser` refuses a
+ * duplicate given as it reads; the fluent API names its givens `p1`, `p2`, ...
+ * and cannot produce one.
+ *
+ * Only the top-level givens are checked. A child specification declares no
+ * givens, and a label it declares that is already in scope is reported by
+ * {@link wellFormedErrors}.
+ *
+ * @param specification The specification to check.
+ * @returns One message per name declared more than once, or an empty array.
+ */
+export function givenNameErrors(specification: Specification): string[] {
+    const names = specification.given.map(g => g.label.name);
+    const repeated = new Set(names.filter((name, i) => names.indexOf(name) !== i));
+    return [...repeated].map(name => `The name '${name}' has already been used.`);
+}
+
+/**
  * Check matches and the projection that follows them. A child specification in
  * the projection goes on from its parent: its matches see `scope` and the
  * parent's matches, and its projection sees those and its own.

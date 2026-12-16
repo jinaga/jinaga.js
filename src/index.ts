@@ -77,7 +77,7 @@ export { SpecificationRow } from './specification/row';
 export { EdgeDescription, emptySkeleton, FactDescription, InputDescription, NotExistsConditionDescription, OutputDescription, Skeleton, skeletonOfSpecification } from './specification/skeleton';
 export { ComponentProjection, CompositeProjection, Condition, emptySpecification, ExistentialCondition, FactProjection, FieldProjection, getAllFactTypes, getAllRoles, HashProjection, isExistentialCondition, isPathCondition, Label, Match, matchIsDeterministic, NamedComponentProjection, PathCondition, Projection, reduceSpecification, Role, SingularProjection, Specification, SpecificationGiven, specificationIsDeterministic, specificationIsIdentity, specificationIsNotDeterministic, SpecificationProjection, splitBeforeFirstSuccessor, TimeProjection, WellFormedSpecification } from './specification/specification';
 export { Invalid, SpecificationParser } from './specification/specification-parser';
-export { assertWellFormed, validateSpecification, validateSpecificationOrThrow, wellFormedErrors } from './specification/specification-validation';
+export { assertWellFormed, givenNameErrors, validateSpecification, validateSpecificationOrThrow, wellFormedErrors } from './specification/specification-validation';
 export { detectDisconnectedSpecification, DisconnectedSpecificationError } from "./specification/UnionFind";
 export { computeTupleSubsetHash, FactEnvelope, factEnvelopeEquals, FactFeed, FactRecord, FactReference, factReferenceEquals, FactSignature, FactTuple, PredecessorCollection, ProjectedResult, Queue, QueuedEnvelope, ReferencesByName, Storage, uniqueFactReferences, validateGiven } from './storage';
 export { UserIdentity } from './user-identity';

@@ -162,6 +162,11 @@ export class SpecificationParser {
         labels.push(firstGiven.label);
         while (this.consume(",")) {
             const given = this.parseGivenLabel(labels);
+            // A given is named once (jinaga-spec's `givensNamedOnce`, see
+            // `givenNameErrors`), as a match's unknown is.
+            if (labels.some(label => label.name === given.label.name)) {
+                throw new Invalid(`The name '${given.label.name}' has already been used`);
+            }
             givens.push(given);
             labels.push(given.label);
         }

@@ -1,4 +1,4 @@
-import { DistributionRules, Match, Specification, SpecificationParser, assertWellFormed, buildFeeds, skeletonOfSpecification, splitBeforeFirstSuccessor, validateSpecification, wellFormedErrors } from "@src";
+import { DistributionRules, Match, Specification, SpecificationParser, assertWellFormed, buildFeeds, givenNameErrors, skeletonOfSpecification, splitBeforeFirstSuccessor, validateSpecification, wellFormedErrors } from "@src";
 import { AuthorizationRuleSpecification } from "../../src/authorization/authorizationRules";
 
 // Issue #226: a match whose only condition is a positive existential parses, but
@@ -197,6 +197,17 @@ describe("rules that carry a specification", () => {
         // with this rule -- threw from `canAuthorizeByComposition`.
         expect(() => DistributionRules.combine(DistributionRules.empty, unbuildableSpecification, null))
             .toThrow(/The specification of a distribution rule is not valid\. The match for 'workspace' has no path condition/);
+    });
+
+    it("refuses to load a distribution rule whose specification names a given twice", () => {
+        const twice: Specification = {
+            ...parse(traversal),
+            given: [parse(traversal).given[0], parse(traversal).given[0]]
+        };
+        expect(() => DistributionRules.combine(DistributionRules.empty, twice, null))
+            .toThrow(/The specification of a distribution rule is not valid\. The name '.*' has already been used\./);
+        expect(() => DistributionRules.combine(DistributionRules.empty, parse(traversal), twice))
+            .toThrow(/The user specification of a distribution rule is not valid\. The name '.*' has already been used\./);
     });
 
     it("refuses to load a distribution rule whose user specification cannot be built", () => {
@@ -428,5 +439,38 @@ describe("well-formedness", () => {
         // @ts-expect-error A specification must be checked before it is split.
         splitBeforeFirstSuccessor(specification);
         expect(splitBeforeFirstSuccessor(assertWellFormed(specification, "The specification")).head).toBeDefined();
+    });
+});
+
+// jinaga-spec's `Specification.givensNamedOnce`: binding a reader's
+// specification (`Specification.isFeedBindable`) asks that no two givens share
+// a name, but well-formedness does not (vector `well-formed/given-named-twice`).
+describe("givens named once", () => {
+    // The parser refuses this text, so build it the way a caller that sends
+    // JSON would: parse with distinct names, then name both givens alike.
+    function givenNamedTwice(): Specification {
+        const specification = parse(`(p1: Employee, p2: Employee) {
+    u1: Office [
+        u1 = p1->office: Office
+    ]
+} => u1`);
+        specification.given[1].label.name = "p1";
+        return specification;
+    }
+
+    it("reports a name two givens share", () => {
+        expect(givenNameErrors(givenNamedTwice())).toEqual(["The name 'p1' has already been used."]);
+    });
+
+    it("reports nothing when each given is named once", () => {
+        expect(givenNameErrors(parse(`(p1: Employee, p2: Employee) {
+    u1: Office [
+        u1 = p1->office: Office
+    ]
+} => u1`))).toEqual([]);
+    });
+
+    it("leaves a given named twice well formed", () => {
+        expect(wellFormedErrors(givenNamedTwice())).toEqual([]);
     });
 });
