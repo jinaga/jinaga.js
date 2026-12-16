@@ -511,23 +511,29 @@ interface RuleIntersection {
 }
 
 /**
- * Find every rule one of whose feeds has the canonical form of one of the
- * target's feeds, with each correspondence between them. A correspondence
- * pairs the target's givens with the rule's, whatever either is called, so
- * the rule's user specification takes the target's givens through it
- * (`Rule.covers`), never by name or by position. Returns one entry per rule
- * and distinct correspondence, in declaration order; an empty array means no
- * rule is applicable. Multiple matches express OR semantics: any one of the
- * returned user-specs being satisfied authorizes the subscriber.
+ * Find every rule that covers each of the target's feeds under one mapping of
+ * givens. A correspondence of a target feed's canonical form with a rule
+ * feed's pairs the target's givens with the rule's, whatever either is
+ * called, so the rule's user specification takes the target's givens through
+ * it (`Rule.covers`), never by name or by position. A mapping is returned
+ * only when every one of the target's feeds has a correspondence with some
+ * feed of the rule that gives the rule's givens exactly those givens of the
+ * target: the intersected specification gates all of the target's feeds by
+ * one user query, so it must be the user query that names the reader for
+ * each of them. A target with a feed that the rule does not cover, or covers
+ * only under another mapping, is a read jinaga-spec refuses (a replicator
+ * serves only feeds a rule covers for the reader, jinaga-spec#93), so it is
+ * not intersected with that rule.
  *
  * A correspondence that leaves one of the rule's givens without a given of
- * the target names nobody, as it does in `canDistributeTo`, so it yields no
- * entry.
+ * the target names nobody, as it does in `canDistributeTo`, so it gives no
+ * mapping.
  *
- * The observer subscribes to one intersected branch per returned entry and
- * deduplicates results across branches, so picking up multiple rules here
- * is the path that lets a user authorized by *any* of them see the feed
- * once the corresponding auth fact arrives.
+ * Returns one entry per rule and mapping, in declaration order; an empty
+ * array means no rule is applicable. Multiple matches express OR semantics:
+ * any one of the returned user-specs being satisfied authorizes the
+ * subscriber. The observer subscribes to one intersected branch per returned
+ * entry and deduplicates results across branches.
  */
 function findRulesForIntersection(
   specification: Specification,
@@ -537,13 +543,15 @@ function findRulesForIntersection(
   const typeOfGiven = new Map(specification.given.map(g => [g.label.name, g.label.type]));
   const targets = targetFeeds.map(prepare);
   const matches: RuleIntersection[] = [];
+  if (targets.length === 0) return matches;
   for (const rule of distributionRules.rules) {
     const user = rule.user;
     if (user === null) continue;
     if (user.given.length !== rule.specification.given.length) continue;
-    const seen = new Set<string>();
-    for (const ruleFeed of rule.feeds) {
-      for (const target of targets) {
+    // The mappings under which the rule covers each target feed, by key.
+    const mappingsOf = (target: Prepared): Map<string, Record<string, string>> => {
+      const mappings = new Map<string, Record<string, string>>();
+      for (const ruleFeed of rule.feeds) {
         for (const gamma of correspondencesOf(target, preparedFeed(ruleFeed))) {
           // gamma pairs a target given with a rule given; read it backwards.
           const targetOf = new Map<string, string>();
@@ -560,11 +568,19 @@ function findRulesForIntersection(
           });
           if (!bound) continue;
           const key = JSON.stringify(user.given.map(g => givenMapping[g.label.name]));
-          if (seen.has(key)) continue;
-          seen.add(key);
-          matches.push({ user, givenMapping });
+          if (!mappings.has(key)) mappings.set(key, givenMapping);
         }
       }
+      return mappings;
+    };
+    let common = mappingsOf(targets[0]);
+    for (const target of targets.slice(1)) {
+      if (common.size === 0) break;
+      const covered = mappingsOf(target);
+      common = new Map(Array.from(common).filter(([key]) => covered.has(key)));
+    }
+    for (const givenMapping of common.values()) {
+      matches.push({ user, givenMapping });
     }
   }
   return matches;
