@@ -102,13 +102,17 @@ export function wellFormedErrors(specification: Specification): string[] {
  *
  * This is not part of {@link wellFormedErrors}: such a specification is well
  * formed, and jinaga-spec's well-formedness vector `given-named-twice` says so.
- * It is refused where a reader's specification is accepted for a read or a
- * feed. With two givens of one name, which fact a match joined to that name
- * starts from depends on how the givens are bound, so no distribution rule's
- * guarantee about what it shares holds for that read. Call it
- * wherever a reader's specification enters. `SpecificationParser` refuses a
- * duplicate given as it reads; the fluent API names its givens `p1`, `p2`, ...
- * and cannot produce one.
+ * jinaga-spec requires a replicator to refuse it when a reader's
+ * specification is accepted for a read or a feed: with two givens of one name,
+ * which fact a match joined to that name starts from depends on how the givens
+ * are bound, so no distribution rule's guarantee about what it shares holds
+ * for that read. Call it wherever a specification that has not been parsed
+ * enters, such as a replicator receiving one as JSON.
+ *
+ * Within this library, `SpecificationParser` refuses a duplicate given as it
+ * reads, `DistributionRules` refuses a rule or user specification built with
+ * one, and the fluent API names its givens `p1`, `p2`, ... and cannot produce
+ * one. `wellFormedErrors` and `assertWellFormed` do not check it.
  *
  * Only the top-level givens are checked. A child specification declares no
  * givens, and a label it declares that is already in scope is reported by
