@@ -360,7 +360,7 @@ function describeDisconnection(specification: Specification, disconnection: Disc
  * stands for. A label renamed apart, `x2` for a second `x`, is read as the
  * longest written label it extends by a number.
  */
-function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
+export function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
     const gates = gatesOf(specification);
     const declared = new Map<string, string>();
     const declare = (matches: Match[]) => matches.forEach(match => {

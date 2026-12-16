@@ -69,6 +69,7 @@ export { Declaration } from './specification/declaration';
 export { describeDeclaration, describeSpecification } from './specification/description';
 export { buildFeeds } from './specification/feed-builder';
 export { FeedCache, FeedObject } from "./specification/feed-cache";
+export { detectMisplacedGrants, MisplacedGrantError } from "./specification/grant-refusal";
 export { ExactInverses, exactInverses, pinLabel, reorderInverse } from "./specification/inverse-candidates";
 export { clearInverseCache, DEFAULT_INVERSE_CACHE_CAPACITY, inverseCacheStatistics, InverseCacheStatistics, invertSpecification, setInverseCacheCapacity, SpecificationInverse } from "./specification/inverse";
 export { alphaTransform, DISTRIBUTION_USER_LABEL, intersectSpecificationWithDistributionRule, specificationHasIntersection } from "./specification/specification-intersection";

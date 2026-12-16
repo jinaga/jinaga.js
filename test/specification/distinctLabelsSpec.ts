@@ -1,4 +1,4 @@
-import { Match, Projection, Specification, SpecificationParser, buildFeeds, skeletonOfSpecification, wellFormedErrors } from "@src";
+import { Match, MisplacedGrantError, Projection, Specification, SpecificationParser, buildFeeds, skeletonOfSpecification, wellFormedErrors } from "@src";
 import { withDistinctLabels } from "../../src/specification/distinct-labels";
 
 function parse(text: string): Specification {
@@ -179,7 +179,21 @@ describe("feed skeletons under a scope-aware renaming of unknowns", () => {
         let distinct = 0;
         for (let i = 0; i < 400; i++) {
             const text = genSpecification(mulberry32(1000 + i));
-            const specification = parse(text);
+            // A few of these write, inside a negative condition, a match joined
+            // to the root that grants access to a match beside it, where the
+            // feeds cannot carry it. The parser refuses those, so no replica
+            // cuts their feeds, and the property is about the specifications
+            // whose feeds are cut.
+            let specification: Specification;
+            try {
+                specification = parse(text);
+            }
+            catch (error) {
+                if (error instanceof MisplacedGrantError) {
+                    continue;
+                }
+                throw error;
+            }
             const feeds = buildFeeds(specification);
             feeds.forEach(feed => expect(wellFormedErrors(feed)).toEqual([]));
             const expected = skeletons(specification);

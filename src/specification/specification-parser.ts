@@ -9,6 +9,7 @@ import { Invalid } from "./invalid";
 import { Condition, ExistentialCondition, SpecificationGiven, Label, Match, NamedComponentProjection, PathCondition, Projection, Role, Specification } from "./specification";
 import { matchStructureError } from "./specification-validation";
 import { detectDisconnectedSpecification } from "./UnionFind";
+import { detectMisplacedGrants } from "./grant-refusal";
 
 // `Invalid` moved to its own module so that `DisconnectedSpecificationError`
 // can extend it without a cycle through this one. Re-exported here, because
@@ -540,7 +541,25 @@ export class SpecificationParser {
         }
     }
 
+    /**
+     * Parse a specification that is read: a query, or a specification an
+     * application watches or subscribes to.
+     */
     parseSpecification(): Specification {
+        const specification = this.parseConnectedSpecification();
+        // A read is cut into feeds, so a grant written where its feeds cannot
+        // carry it would send facts to readers it does not admit. Refuse it
+        // here, where the text enters, so the author hears of it in a unit
+        // test rather than from a replicator. The specifications inside rules
+        // are parsed without this check: a distribution rule's share
+        // specification is checked when the rule is combined, and a user
+        // query, an authorization rule or a purge condition is never cut into
+        // feeds.
+        detectMisplacedGrants(specification);
+        return specification;
+    }
+
+    private parseConnectedSpecification(): Specification {
         const given = this.parseGiven();
         const { matches, labels } = this.parseMatches(given.map(g => g.label));
         const projection = this.parseProjection(labels);
@@ -586,7 +605,7 @@ export class SpecificationParser {
                 authorizationRules = AuthorizationRules.combine(authorizationRules, type, new AuthorizationRuleNone());
             }
             else {
-                const specification = this.parseSpecification();
+                const specification = this.parseConnectedSpecification();
                 if (specification.given.length !== 1) {
                     throw new Invalid("A specification in an authorization rule must have exactly one given label");
                 }
@@ -605,11 +624,11 @@ export class SpecificationParser {
         this.expect("{");
         while (!this.consume("}")) {
             this.expect("share");
-            const specification = this.parseSpecification();
+            const specification = this.parseConnectedSpecification();
             this.expect("with");
             let user: Specification | null = null;
             if (!this.consume("everyone")) {
-                user = this.parseSpecification();
+                user = this.parseConnectedSpecification();
             }
             distributionRules = DistributionRules.combine(distributionRules, specification, user);
         }
@@ -623,7 +642,7 @@ export class SpecificationParser {
         this.expect("purge");
         this.expect("{");
         while (!this.consume("}")) {
-            const specification = this.parseSpecification();
+            const specification = this.parseConnectedSpecification();
             purgeConditions = new PurgeConditions([
                 ...purgeConditions.specifications,
                 specification
