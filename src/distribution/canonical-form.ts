@@ -29,7 +29,7 @@
 // under which some bijection of the nodes relates the forms
 // (`mem_correspondences`).
 
-import { usedGivens } from "../specification/UnionFind";
+import { usedGivens } from "../specification/inverse-candidates";
 import { Condition, Label, Match, PathCondition, Role, Specification } from "../specification/specification";
 import { CGraph, Key, canonicalLeaf, cell, compareKeys, indexIn, inv, keyEq, listKey, nameKey, roleKey, sortKeys } from "./canonical-label";
 
