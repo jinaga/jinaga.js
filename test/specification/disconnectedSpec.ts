@@ -357,6 +357,11 @@ describe("The refusal of a feed that a condition on a given makes a product", ()
         return [...message.matchAll(/'(\w+(?:->\w+)+)'/g)].map(m => m[1]);
     }
 
+    /** The givens the refusal names, such as `the given 'h'`. */
+    function namedGivens(message: string): string[] {
+        return [...new Set([...message.matchAll(/given '(\w+)'/g)].map(m => m[1]))].sort();
+    }
+
     function expectOnlyWrittenLabels(text: string, message: string) {
         const declared = declaredLabels(text);
         const listed = listedLabels(message);
@@ -434,7 +439,7 @@ describe("The refusal of a feed that a condition on a given makes a product", ()
 
         expectOnlyWrittenLabels(text, message);
         // The paths `a` reaches each given by, from its own path conditions.
-        expect(offeredPaths(message)).toEqual(["a->group", "a->channel"]);
+        expect(offeredPaths(message).sort()).toEqual(["a->channel", "a->group"]);
 
         // Following the advice for the mute is accepted.
         expect(() => parseSpecification(`
@@ -483,7 +488,7 @@ describe("The refusal of a feed that a condition on a given makes a product", ()
         const message = refusal(text);
 
         expectOnlyWrittenLabels(text, message);
-        expect(offeredPaths(message)).toEqual(["l->project", "l->sprint"]);
+        expect(offeredPaths(message).sort()).toEqual(["l->project", "l->sprint"]);
 
         expect(() => parseSpecification(`
             (p: Project, s: Sprint) {
@@ -531,5 +536,127 @@ describe("The refusal of a feed that a condition on a given makes a product", ()
 
         expectOnlyWrittenLabels(text, message);
         expect(offeredPaths(message)).toEqual([]);
+    });
+
+    it("names the given that no match joins, not the first given with a condition", () => {
+        // `a` joins `g`, and nothing joins `h`, which only the mute reads.
+        const text = `
+            (g: Group [
+                !E {
+                    d: Close [
+                        d->group: Group = g
+                    ]
+                }
+            ], h: Channel [
+                !E {
+                    m: Mute [
+                        m->channel: Channel = h
+                    ]
+                }
+            ]) {
+                a: Item [
+                    a->group: Group = g
+                ]
+            } => a`;
+        const message = refusal(text);
+
+        expectOnlyWrittenLabels(text, message);
+        expect(namedGivens(message)).toEqual(["h"]);
+        expect(offeredPaths(message)).toEqual([]);
+    });
+
+    it("names the given a condition reads, not the given its condition is written on", () => {
+        // The condition is written on `h`, but reads only `g`, which no match joins.
+        const text = `
+            (g: G, h: H [
+                !E {
+                    b: B [
+                        b->g: G = g
+                    ]
+                }
+            ]) {
+                z: D [
+                    z->h: H = h
+                ]
+            } => z`;
+        const message = refusal(text);
+
+        expectOnlyWrittenLabels(text, message);
+        expect(listedLabels(message)).toContain("b");
+        expect(namedGivens(message)).toEqual(["g"]);
+        expect(offeredPaths(message)).toEqual([]);
+    });
+
+    it("offers paths through the joining match, not through a match that only names a given", () => {
+        // `given` and `given2` stand for `p` and `s`; only `l` joins the two.
+        const text = `
+            (p: Project, s: Sprint) {
+                given: Project [
+                    given = p
+                    !E {
+                        a: Archive [
+                            a->project: Project = p
+                        ]
+                    }
+                ]
+                given2: Sprint [
+                    given2 = s
+                    !E {
+                        f: Freeze [
+                            f->sprint: Sprint = s
+                        ]
+                    }
+                ]
+                l: Plan [
+                    l->project: Project = given
+                    l->sprint: Sprint = given2
+                ]
+                t: Task [
+                    t->project: Project = given
+                    !E {
+                        d: Done [
+                            d->task: Task = t
+                        ]
+                    }
+                ]
+            } => t`;
+        const message = refusal(text);
+
+        expectOnlyWrittenLabels(text, message);
+        expect(namedGivens(message)).toEqual(["p", "s"]);
+        expect(offeredPaths(message).sort()).toEqual(["l->project", "l->sprint"]);
+
+        // Following the advice for both conditions is accepted.
+        expect(() => parseSpecification(`
+            (p: Project, s: Sprint) {
+                given: Project [
+                    given = p
+                ]
+                given2: Sprint [
+                    given2 = s
+                ]
+                l: Plan [
+                    l->project: Project = given
+                    l->sprint: Sprint = given2
+                    !E {
+                        a: Archive [
+                            a->project: Project = l->project: Project
+                        ]
+                    }
+                    !E {
+                        f: Freeze [
+                            f->sprint: Sprint = l->sprint: Sprint
+                        ]
+                    }
+                ]
+                t: Task [
+                    t->project: Project = given
+                    !E {
+                        d: Done [
+                            d->task: Task = t
+                        ]
+                    }
+                ]
+            } => t`)).not.toThrow();
     });
 });

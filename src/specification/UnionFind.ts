@@ -1,8 +1,8 @@
 import { feedsOf } from "./feeds";
 import { Invalid } from "./invalid";
-import { usedGivens } from "./inverse-candidates";
+import { freeLabels, usedGivens } from "./inverse-candidates";
 import { gatesOf } from "./place-givens";
-import { Label, Match, PathCondition, Specification, SpecificationGiven, isPathCondition } from "./specification";
+import { Condition, ExistentialCondition, Match, PathCondition, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
 
 export class DisconnectedSpecificationError extends Invalid {
     constructor(message: string) {
@@ -276,6 +276,18 @@ function describeSubgraphs(components: string[][], types: Map<string, string>): 
  * match; dropping the filters is what reveals a feed that only a filter joins.
  */
 export function detectDisconnectedSpecification(specification: Specification): void {
+    const disconnection = findDisconnection(specification);
+    if (disconnection) {
+        throw new DisconnectedSpecificationError(describeDisconnection(specification, disconnection));
+    }
+}
+
+/** Where a specification breaks: the clause that refuses it, and the labels on either side. */
+type Disconnection =
+    | { clause: "descendant"; index: number; components: string[][]; types: Map<string, string> }
+    | { clause: "product" | "filter"; components: string[][]; types: Map<string, string> };
+
+function findDisconnection(specification: Specification): Disconnection | undefined {
     const specifications = descendants(specification);
 
     // Clause 1: each descendant, as a feed of the givens its matches use, is connected.
@@ -283,122 +295,250 @@ export function detectDisconnectedSpecification(specification: Specification): v
         const descendant = specifications[index];
         const { components, types } = componentsOf(asFeed(descendant.given, descendant.matches));
         if (components.length > 1) {
-            const scope = index === 0 ? "the specification" : "a child specification of the projection";
-            throw new DisconnectedSpecificationError(
-                "Disconnected specification detected. " +
-                describeSubgraphs(components, types) +
-                `Nothing joins them, so ${scope} would be the product of ${components.length} chains. ` +
-                `Join them with a path condition, or, if they are independent, keep them apart. ` +
-                independentParts
-            );
+            return { clause: "descendant", index, components, types };
         }
     }
 
     // Clause 2: every feed is joined, so no feed is the product of two chains.
-    // The feeds are cut from the placed form, whose gates stand for givens;
-    // a refusal names the givens instead.
     for (const feed of feedsOf(specification)) {
         const dropped = componentsOf(asFeed(feed.given, feed.matches.map(paths)));
         if (dropped.components.length > 1) {
-            const gates = gatesOf(specification);
-            const gated = isolatedGivens(specification, gates, feed, dropped.components);
-            throw new DisconnectedSpecificationError(
-                "Disconnected specification detected. " +
-                describeSubgraphs(writtenComponents(dropped.components, gates), writtenTypes(dropped.types, gates)) +
-                (gated.length > 0
-                    ? gatedAdvice(specification, gated, dropped.components.length)
-                    : `One feed of this specification joins them only through the filter of a negative condition, ` +
-                    `so that feed would be the product of ${dropped.components.length} chains. ` +
-                    "A negative condition filters a match; it never joins two. " +
-                    "Move the match the condition names into the condition, so the condition filters a join. " +
-                    "If a later match joins the two chains, write it before the match that holds the negative condition " +
-                    "instead, so the chain the condition filters is joined by the time the condition applies: the two " +
-                    "orders have the same results, and their feeds differ. " +
-                    independentParts)
-            );
+            return { clause: "product", ...dropped };
         }
         const whole = componentsOf(asFeed(feed.given, feed.matches));
         if (whole.components.length > 1) {
-            const gates = gatesOf(specification);
-            throw new DisconnectedSpecificationError(
-                "Disconnected specification detected. " +
-                describeSubgraphs(writtenComponents(whole.components, gates), writtenTypes(whole.types, gates)) +
-                "One feed of this specification carries a negative condition whose matches are joined to nothing. " +
-                "Give each match of the condition a path condition that names a label the feed binds."
-            );
-        }
-    }
-}
-
-/** Each component with every gate read as the given it stands for, and each label named once. */
-function writtenComponents(components: string[][], gates: Map<string, Label>): string[][] {
-    return components.map(component => [...new Set(component.map(label => gates.get(label)?.name ?? label))]);
-}
-
-function writtenTypes(types: Map<string, string>, gates: Map<string, Label>): Map<string, string> {
-    const written = new Map(types);
-    for (const given of gates.values()) {
-        written.set(given.name, given.type);
-    }
-    return written;
-}
-
-/**
- * The givens whose gates this feed holds apart from every top-level match the
- * author wrote: each is in a component with no such match. Each once, in the
- * order the feed holds them.
- */
-function isolatedGivens(specification: Specification, gates: Map<string, Label>, feed: Specification, components: string[][]): Label[] {
-    const matches = new Set(specification.matches.map(match => match.unknown.name));
-    const givens: Label[] = [];
-    for (const match of feed.matches) {
-        const given = gates.get(match.unknown.name);
-        const component = components.find(c => c.includes(match.unknown.name)) ?? [];
-        if (given && !component.some(label => matches.has(label)) && !givens.some(g => g.name === given.name)) {
-            givens.push(given);
-        }
-    }
-    return givens;
-}
-
-/**
- * What to change when a feed is a product because a condition reads a given
- * and no match. Such a condition, whether written on the given or on a match,
- * is checked on the given itself, ahead of every match, wherever it is
- * written. So its feed holds the given apart from the matches, unless the
- * condition reads a match that joins the given. A given that no match joins
- * has no such match.
- */
-function gatedAdvice(specification: Specification, givens: Label[], chains: number): string {
-    const lines = givens.map(given => {
-        const joining = joiningCondition(specification, given.name);
-        if (!joining) {
-            return `No match joins the given '${given.name}' to the rest of the specification. ` +
-                `Join '${given.name}' to a match with a path condition, ` +
-                `or read what its conditions decide in a specification of its own.`;
-        }
-        const { match, condition } = joining;
-        if (condition.rolesRight.length > 0) {
-            return `'${match}' joins the given '${given.name}' to the rest of the specification. ` +
-                `Write each condition that reads '${given.name}' and no match so that it reads '${match}' instead.`;
-        }
-        const through = [match, ...condition.rolesLeft.map(role => role.name)].join("->");
-        return `'${match}' joins the given '${given.name}' to the rest of the specification. ` +
-            `Write each condition that reads '${given.name}' and no match as a condition of '${match}', ` +
-            `naming '${through}' in place of '${given.name}', so that it is checked with '${match}'.`;
-    });
-    return `A condition that reads a given and no match is checked on the given itself, ahead of every match, ` +
-        `wherever it is written, so one feed of this specification would be the product of ${chains} chains. ` +
-        lines.join(" ");
-}
-
-/** The first top-level match the author wrote, and its path condition, that joins the given. */
-function joiningCondition(specification: Specification, given: string): { match: string, condition: PathCondition } | undefined {
-    for (const match of specification.matches) {
-        const condition = match.conditions.filter(isPathCondition).find(c => c.labelRight === given);
-        if (condition) {
-            return { match: match.unknown.name, condition };
+            return { clause: "filter", ...whole };
         }
     }
     return undefined;
+}
+
+function describeDisconnection(specification: Specification, disconnection: Disconnection): string {
+    if (disconnection.clause === "descendant") {
+        const { index, components, types } = disconnection;
+        const scope = index === 0 ? "the specification" : "a child specification of the projection";
+        return "Disconnected specification detected. " +
+            describeSubgraphs(components, types) +
+            `Nothing joins them, so ${scope} would be the product of ${components.length} chains. ` +
+            `Join them with a path condition, or, if they are independent, keep them apart. ` +
+            independentParts;
+    }
+
+    // The feeds are cut from the placed form, renamed apart, so a feed may
+    // hold labels the author never wrote: gates, which stand for givens, and
+    // renamed repeats. The refusal names the written labels instead.
+    const written = writtenLabels(specification, disconnection.types);
+    const subgraphs = describeSubgraphs(
+        disconnection.components.map(component => [...new Set(component.map(label => written.name(label)))]),
+        written.types);
+    const chains = disconnection.components.length;
+    if (disconnection.clause === "filter") {
+        return "Disconnected specification detected. " + subgraphs +
+            "One feed of this specification carries a negative condition whose matches are joined to nothing. " +
+            "Give each match of the condition a path condition that names a label the feed binds.";
+    }
+    const culprits = culpritConditions(specification);
+    if (culprits.length > 0) {
+        return "Disconnected specification detected. " + subgraphs +
+            "A condition that reads a given and no match is checked on the given itself, ahead of every match, " +
+            `wherever it is written, so one feed of this specification would be the product of ${chains} chains. ` +
+            culprits.map(culprit => adviceFor(specification, culprit)).join(" ");
+    }
+    return "Disconnected specification detected. " + subgraphs +
+        `One feed of this specification joins them only through the filter of a negative condition, ` +
+        `so that feed would be the product of ${chains} chains. ` +
+        "A negative condition filters a match; it never joins two. " +
+        "Move the match the condition names into the condition, so the condition filters a join. " +
+        "If a later match joins the two chains, write it before the match that holds the negative condition " +
+        "instead, so the chain the condition filters is joined by the time the condition applies: the two " +
+        "orders have the same results, and their feeds differ. " +
+        independentParts;
+}
+
+/**
+ * Each label of a feed as the author wrote it. A gate is read as the given it
+ * stands for. A label renamed apart, `x2` for a second `x`, is read as the
+ * longest written label it extends by a number.
+ */
+function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
+    const gates = gatesOf(specification);
+    const declared = new Map<string, string>();
+    const declare = (matches: Match[]) => matches.forEach(match => {
+        declared.set(match.unknown.name, match.unknown.type);
+        match.conditions.forEach(condition => { if (!isPathCondition(condition)) declare(condition.matches); });
+    });
+    specification.given.forEach(given => {
+        declared.set(given.label.name, given.label.type);
+        given.conditions.forEach(condition => declare(condition.matches));
+    });
+    declare(specification.matches);
+    const name = (label: string): string => {
+        const gate = gates.get(label);
+        if (gate) {
+            return gate.name;
+        }
+        if (declared.has(label)) {
+            return label;
+        }
+        const repeated = [...declared.keys()]
+            .filter(w => declared.get(w) === types.get(label) && label.startsWith(w) && /^\d+$/.test(label.slice(w.length)))
+            .sort((a, b) => b.length - a.length);
+        return repeated[0] ?? label;
+    };
+    const writtenTypes = new Map<string, string>();
+    for (const [label, type] of types) {
+        writtenTypes.set(name(label), type);
+    }
+    return { name, types: writtenTypes };
+}
+
+/**
+ * A top-level condition that reads at least one given and no top-level match:
+ * one written on a given, or one written on a match that reads none. It is
+ * checked on a gate bound to a given, ahead of every match.
+ */
+interface GivenCondition {
+    condition: ExistentialCondition;
+    givens: string[];
+}
+
+function givenConditions(specification: Specification): GivenCondition[] {
+    const matches = new Set(specification.matches.map(match => match.unknown.name));
+    const givens = specification.given.map(given => given.label.name);
+    return [
+        ...specification.given.flatMap(given => given.conditions),
+        ...specification.matches.flatMap(match => match.conditions.filter(isExistentialCondition))
+    ].flatMap(condition => {
+        const named = freeLabels(condition);
+        const read = givens.filter(given => named.includes(given));
+        return read.length > 0 && !named.some(label => matches.has(label)) ? [{ condition, givens: read }] : [];
+    });
+}
+
+/** The specification with only these of its top-level conditions removed. */
+function without(specification: Specification, removed: ExistentialCondition[]): Specification {
+    const keep = (condition: Condition) => !removed.includes(condition as ExistentialCondition);
+    return {
+        ...specification,
+        given: specification.given.map(given => ({ ...given, conditions: given.conditions.filter(keep) })),
+        matches: specification.matches.map(match => ({ ...match, conditions: match.conditions.filter(keep) }))
+    };
+}
+
+/**
+ * The conditions that read a given and no match whose gates make a feed a
+ * product. None when the specification is refused without them too: then its
+ * matches are what to change. Otherwise each condition that is refused on its
+ * own, with no other such condition; or, when the product takes two of them,
+ * each whose removal alone is accepted; or, failing that, all of them.
+ */
+function culpritConditions(specification: Specification): GivenCondition[] {
+    const all = givenConditions(specification);
+    if (all.length === 0 || findDisconnection(without(specification, all.map(c => c.condition))) !== undefined) {
+        return [];
+    }
+    const others = (c: GivenCondition) => all.filter(o => o !== c).map(o => o.condition);
+    const alone = all.filter(c => findDisconnection(without(specification, others(c))) !== undefined);
+    if (alone.length > 0) {
+        return alone;
+    }
+    const each = all.filter(c => findDisconnection(without(specification, [c.condition])) === undefined);
+    return each.length > 0 ? each : all;
+}
+
+/** How to point the author at a condition: by the label of its first match. */
+function conditionName(condition: ExistentialCondition): string {
+    return `the condition that matches '${condition.matches[0]?.unknown.name}'`;
+}
+
+/** The labels of the top-level matches that only restate a given, `x: T [x = g]`, each with that given. */
+function aliasesOf(specification: Specification): Map<string, string> {
+    const givens = new Set(specification.given.map(given => given.label.name));
+    const aliases = new Map<string, string>();
+    for (const match of specification.matches) {
+        const identity = match.conditions.filter(isPathCondition).find(c =>
+            c.rolesLeft.length === 0 && c.rolesRight.length === 0 && (givens.has(c.labelRight) || aliases.has(c.labelRight)));
+        if (identity) {
+            aliases.set(match.unknown.name, aliases.get(identity.labelRight) ?? identity.labelRight);
+        }
+    }
+    return aliases;
+}
+
+/**
+ * The top-level matches that join a given to the rest of the specification,
+ * each with its path from itself to the given when that path walks only its
+ * own predecessors. A match that only restates the given joins nothing, but a
+ * match that reaches the given through one counts.
+ */
+function joinersOf(specification: Specification, given: string): { match: string; path: PathCondition }[] {
+    const aliases = aliasesOf(specification);
+    const standsFor = (label: string) => label === given || aliases.get(label) === given;
+    return specification.matches
+        .filter(match => !aliases.has(match.unknown.name))
+        .flatMap(match => match.conditions.filter(isPathCondition)
+            .filter(path => standsFor(path.labelRight))
+            .map(path => ({ match: match.unknown.name, path })));
+}
+
+/**
+ * The condition rewritten as a condition of `match`, which reaches each given
+ * by the path paired with it, in the specification in place of the original.
+ */
+function rewritten(specification: Specification, condition: ExistentialCondition, match: string, through: [string, PathCondition][]): Specification {
+    const replace = (matches: Match[]): Match[] => matches.map(m => ({
+        ...m,
+        conditions: m.conditions.map((c): Condition => {
+            if (!isPathCondition(c)) {
+                return { ...c, matches: replace(c.matches) };
+            }
+            const pair = through.find(([given]) => given === c.labelRight);
+            return pair ? { ...c, labelRight: match, rolesRight: [...pair[1].rolesLeft, ...c.rolesRight] } : c;
+        })
+    }));
+    const moved: ExistentialCondition = { ...condition, matches: replace(condition.matches) };
+    const rest = without(specification, [condition]);
+    return {
+        ...rest,
+        matches: rest.matches.map(m => m.unknown.name === match ? { ...m, conditions: [...m.conditions, moved] } : m)
+    };
+}
+
+/**
+ * What to change for one condition that reads a given and no match. If no
+ * match joins a given it reads, join that given or read the condition apart.
+ * Otherwise, write it as a condition of a match that joins every given it
+ * reads, naming that match's paths in place of the givens, when doing so is
+ * accepted.
+ */
+function adviceFor(specification: Specification, culprit: GivenCondition): string {
+    const name = conditionName(culprit.condition);
+    const unjoined = culprit.givens.filter(given => joinersOf(specification, given).length === 0);
+    if (unjoined.length > 0) {
+        const given = unjoined[0];
+        return `No match joins the given '${given}' to the rest of the specification, and ${name} reads it. ` +
+            `Join '${given}' to a match with a path condition, or read what ${name} decides in a specification of its own.`;
+    }
+    for (const match of specification.matches) {
+        const through = culprit.givens.map(given => [given, joinersOf(specification, given)
+            .find(j => j.match === match.unknown.name && j.path.rolesRight.length === 0 && j.path.rolesLeft.length > 0)?.path] as [string, PathCondition | undefined]);
+        if (through.some(([, path]) => path === undefined)) {
+            continue;
+        }
+        const paths = through as [string, PathCondition][];
+        if (findDisconnection(rewritten(specification, culprit.condition, match.unknown.name, paths)) !== undefined) {
+            continue;
+        }
+        const named = paths.map(([given, path]) =>
+            `'${[match.unknown.name, ...path.rolesLeft.map(role => role.name)].join("->")}' in place of '${given}'`).join(" and ");
+        const joins = culprit.givens.length === 1
+            ? `'${match.unknown.name}' joins the given '${culprit.givens[0]}' to the rest of the specification.`
+            : `'${match.unknown.name}' reaches each of ${culprit.givens.map(g => `'${g}'`).join(" and ")}, which ${name} reads.`;
+        return `${joins} Write ${name} as a condition of '${match.unknown.name}', naming ${named}, ` +
+            `so that it is checked with '${match.unknown.name}'.`;
+    }
+    const givens = culprit.givens.map(g => `'${g}'`).join(" and ");
+    return `No one match joins ${givens}, which ${name} reads, in a way that lets it be checked with that match. ` +
+        `Add a match that joins ${givens} to the rest of the specification, ` +
+        `or read what ${name} decides in a specification of its own.`;
 }
