@@ -355,14 +355,33 @@ function labelsInProjection(projection: Projection): string[] {
     }
 }
 
+/** The matches with every label they declare or name, at every depth, replaced by `f(label)`. */
+function relabelMatches(f: (label: string) => string, matches: Match[]): Match[] {
+    return matches.map(m => ({
+        unknown: { ...m.unknown, name: f(m.unknown.name) },
+        conditions: m.conditions.map(c => c.type === "path"
+            ? { ...c, labelRight: f(c.labelRight) }
+            : { ...c, matches: relabelMatches(f, c.matches) })
+    }));
+}
+
 /**
- * Move every condition on a given onto one new first match, bound to the first
- * given that has a condition. An existential condition does not read the match
- * it is written on, so one match serves every given's conditions. Its label is
- * the first of `given`, `given2`, `given3`, ... that the specification does not
- * name. jinaga-spec proves the result reads the same rows
- * (`read_reduceGivenConditions`), so the candidates of its inverses are
- * complete (`stream_correct_given`, jinaga/jinaga-spec#16).
+ * Move every condition on a given onto one new first match, the gate, bound to
+ * the first given that has a condition. An existential condition does not read
+ * the match it is written on, so one match serves every given's conditions.
+ * Its label is the first of `given`, `given2`, `given3`, ... that the
+ * specification does not name.
+ *
+ * The later matches name the gate wherever they named the given it is bound
+ * to, at every depth, existential conditions included. A match that reaches
+ * the given then reaches it through the gate, so the gate's conditions also
+ * guard that match and everything it reaches. The moved conditions and the
+ * projection still name the given.
+ *
+ * jinaga-spec proves that the result reads the same rows as the original, and
+ * so that the candidates of its inverses are complete (its
+ * `reduceGivenConditions`, `read_reduceGivenConditions` and
+ * `stream_correct_given`).
  */
 export function reduceGivenConditions(specification: Specification): Specification {
     const first = specification.given.find(g => g.conditions.length > 0);
@@ -391,7 +410,7 @@ export function reduceGivenConditions(specification: Specification): Specificati
                     ...conditions
                 ]
             },
-            ...specification.matches
+            ...relabelMatches(l => l === first.label.name ? label : l, specification.matches)
         ],
         projection: specification.projection
     };
