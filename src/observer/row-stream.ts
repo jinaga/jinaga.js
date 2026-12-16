@@ -10,6 +10,7 @@ import { Trace } from "../util/trace";
 import { PendingFeedResolution } from "./pending-feed-resolution";
 import { describeSpecification } from "../specification/description";
 import { givenCandidateInverse, membershipStart } from "./recheck";
+import { WakingSubscription } from "./waking-subscription";
 
 /**
  * One row entering or leaving a specification's result set.
@@ -319,6 +320,12 @@ class RowObserver<U> {
     private readonly membershipPinned: string[];
     private givenHash: string;
     private branches: RowBranch[];
+    /**
+     * The feeds an intersected stream asks the network for: its own
+     * specification and givens, never the intersected branches. `null` for
+     * every other stream, whose branches are what it subscribes to.
+     */
+    private waking: WakingSubscription | null = null;
     private stopped = false;
 
     /**
@@ -594,6 +601,9 @@ class RowObserver<U> {
         this.stopped = true;
         // Drop the progress listener a pending feed left behind (issue #394).
         this.pendingResolution.stop();
+        if (this.waking) {
+            this.waking.stop();
+        }
         for (const branch of this.branches) {
             for (const listener of branch.listeners) {
                 this.factManager.removeInverseListener(listener);
@@ -634,9 +644,13 @@ class RowObserver<U> {
         const passthrough = branches.length === 1
             && branches[0].specification === this.specification
             && branches[0].start === this.given;
-        if (passthrough) {
+        if (passthrough || this.stopped) {
             return;
         }
+        // The branches are evaluated here, against the local graph. What the
+        // network is asked for stays the caller's own specification and
+        // givens (jinaga-spec#93).
+        this.waking = new WakingSubscription(this.factManager, this.given, this.specification, branches);
         // Every branch's intersected spec appends the same synthetic
         // `distributionUser` given, bound to the same user, so one
         // observer-level `given` and `givenHash` covers them all.
@@ -660,6 +674,13 @@ class RowObserver<U> {
      * afterwards by the `stopped` check below.
      */
     private async openFeeds(feedTimeoutMs?: number): Promise<void> {
+        if (this.waking) {
+            const wakingDecisions = await this.waking.open(feedTimeoutMs);
+            if (!this.stopped) {
+                this.onFeedDecisions(wakingDecisions);
+            }
+            return;
+        }
         const decisions: FeedDecision[] = [];
         await Promise.all(this.branches.map(async branch => {
             const { feeds, decisions: branchDecisions } = await this.factManager.subscribe(this.given, branch.specification, feedTimeoutMs);

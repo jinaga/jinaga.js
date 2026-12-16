@@ -1,4 +1,5 @@
 import { DistributionEngine, DistributionIntersectionBranch } from "../distribution/distribution-engine";
+import { ForbiddenError } from "../http/errors";
 import { FeedDecision, FeedResponse, FeedsResponse } from "../http/messages";
 import { Subscriber } from "../observer/subscriber";
 import { describeDeclaration, describeSpecification } from "../specification/description";
@@ -49,6 +50,13 @@ export interface Network {
      * semantics across distribution rules. Implementations without
      * distribution rules should return the inputs unchanged in a single
      * branch.
+     *
+     * The branches are evaluated locally only. A subscriber that receives
+     * intersected branches still asks `feeds` for its own specification and
+     * givens, which this network decides as it decides any other request; a
+     * `ForbiddenError` then leaves the subscription waiting, and it asks again
+     * when a branch's `userQuery` gains or loses the reader
+     * (jinaga-spec#93, #102).
      */
     intersectForSubscribe?(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]>;
 }
@@ -76,17 +84,22 @@ export class NetworkNoOp implements Network {
     }
 }
 
+/**
+ * The in-process replicator `JinagaTest` and in-process replicas use. Every
+ * feed it answers passes `canDistributeToAll` for this reader, on the store as
+ * it is when the request arrives, as a replicator's feed endpoint decides each
+ * page by `Rule.covers` (jinaga-spec#93). A refusal is a `ForbiddenError`, the
+ * error a replicator's 403 raises over HTTP.
+ *
+ * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
+ * builds, has feeds no rule covers -- the lifted user query's own feeds among
+ * them -- and those hold facts no rule shares with the reader
+ * (`removals-beside-a-shared-feed`). Its branches are for the subscriber to
+ * evaluate locally; what a subscriber asks this network for is its own
+ * specification, which is refused until a rule's user query names the reader.
+ */
 export class NetworkDistribution implements Network {
     private feedCache = new FeedCache();
-    // Feed hashes this instance produced via Phase 3 intersection. Used as
-    // an unforgeable bypass token for the authorization check on those
-    // feeds: an intersected spec already encodes the auth pattern, and its
-    // augmented skeleton doesn't match any distribution rule, so a normal
-    // `canDistributeToAll` would reject it. The hashes are recorded only
-    // by `intersectForSubscribe` (computed from feeds the engine itself
-    // produced), so a caller can't spoof the bypass by crafting a spec
-    // with a `distributionUser` given.
-    private readonly intersectedFeeds = new Set<string>();
 
     constructor(
         private readonly distributionEngine: DistributionEngine,
@@ -99,24 +112,11 @@ export class NetworkDistribution implements Network {
             ...map,
             [given.label.name]: start[index]
         }), {} as ReferencesByName);
-        // Compute feed hashes upfront so we can recognize feeds the engine
-        // produced earlier via intersection (whose hashes we've cached) and
-        // skip the auth check just for those. A caller-supplied spec that
-        // happens to look intersected won't produce matching hashes unless
-        // its content equals one we actually generated.
-        const feedHashes = this.feedCache.addFeeds(feeds, namedStart);
-        const allFromIntersection = feedHashes.length > 0
-            && feedHashes.every(h => this.intersectedFeeds.has(h));
-        if (!allFromIntersection) {
-            const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
-            if (canDistribute.type === 'failure') {
-                throw new Error(`Not authorized: ${canDistribute.reason}`);
-            }
-        }
+        await this.authorize(feeds, namedStart);
         // The in-process engine either authorizes (returns the feed hashes) or
         // throws above; it does not surface per-feed decisions. Diagnostics
         // originate from the real replicator's `POST /feeds` response.
-        return { feeds: feedHashes };
+        return { feeds: this.feedCache.addFeeds(feeds, namedStart) };
     }
 
     async fetchFeed(feed: string, bookmark: string): Promise<FeedResponse> {
@@ -124,12 +124,7 @@ export class NetworkDistribution implements Network {
         if (!feedObject) {
             throw new Error(`Feed ${feed} not found`);
         }
-        if (!this.intersectedFeeds.has(feed)) {
-            const canDistribute = await this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user);
-            if (canDistribute.type === 'failure') {
-                throw new Error(`Not authorized: ${canDistribute.reason}`);
-            }
-        }
+        await this.authorize([feedObject.feed], feedObject.namedStart);
 
         // Pretend that we are at the end of the feed.
         return {
@@ -144,16 +139,8 @@ export class NetworkDistribution implements Network {
             onError(new Error(`Feed ${feed} not found`));
             return () => { };
         }
-        if (this.intersectedFeeds.has(feed)) {
-            onResponse([], bookmark);
-            return () => { };
-        }
-        this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user)
-            .then(canDistribute => {
-                if (canDistribute.type === 'failure') {
-                    onError(new Error(`Not authorized: ${canDistribute.reason}`));
-                    return;
-                }
+        this.authorize([feedObject.feed], feedObject.namedStart)
+            .then(() => {
                 // Pretend that we are at the end of the feed.
                 onResponse([], bookmark);
             })
@@ -169,24 +156,15 @@ export class NetworkDistribution implements Network {
 
     async intersectForSubscribe(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]> {
         const result = await this.distributionEngine.intersectForSubscribe(start, specification, this.user);
-        if (result.intersected) {
-            // Pre-compute feed hashes from each intersected branch and
-            // remember them. When the observer later calls `feeds` (after
-            // `reduceSpecification` reshapes the spec into a fresh object),
-            // we recognize the produced hashes and skip auth — without
-            // trusting the spec's structure as a marker.
-            for (const branch of result.branches) {
-                const reducedIntersected = reduceSpecification(branch.specification);
-                const namedStart = reducedIntersected.given.reduce((map, given, index) => ({
-                    ...map,
-                    [given.label.name]: branch.start[index]
-                }), {} as ReferencesByName);
-                const producedFeeds = buildFeeds(reducedIntersected);
-                const producedHashes = this.feedCache.addFeeds(producedFeeds, namedStart);
-                for (const h of producedHashes) this.intersectedFeeds.add(h);
-            }
-        }
         return result.branches;
+    }
+
+    private async authorize(feeds: Specification[], namedStart: ReferencesByName): Promise<void> {
+        const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
+        if (canDistribute.type === 'failure') {
+            const reason = `Not authorized: ${canDistribute.reason}`;
+            throw new ForbiddenError(reason, reason);
+        }
     }
 }
 
@@ -774,4 +752,4 @@ function getSpecificationHash(start: FactReference[], specification: Specificati
     const request = `${declarationString}\n${specificationString}`;
     const hash = computeStringHash(request);
     return hash;
-}
+}

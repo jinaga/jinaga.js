@@ -173,9 +173,8 @@ describe("subscribe with distribution-rule intersection (Phase 3, #130)", () => 
 
     describe("authorization bypass via forged intersection marker", () => {
         // Distribution checks must not be skippable by a caller who crafts
-        // a spec carrying a `distributionUser: Jinaga.User` given. The
-        // bypass for genuine intersected specs is keyed off feed hashes the
-        // engine itself produced, not off spec structure.
+        // a spec carrying a `distributionUser: Jinaga.User` given. No
+        // intersected specification skips them either (jinaga-spec#93).
         const distribution = (r: DistributionRules) => r
             .share(model.given(Company).match((c, facts) =>
                 facts.ofType(Office).join(o => o.company, c)

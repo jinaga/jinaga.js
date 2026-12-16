@@ -10,6 +10,7 @@ import { Match, Projection, Specification } from "../specification/specification
 import { FactReference, ProjectedResult, ReferencesByName, computeTupleSubsetHash } from "../storage";
 import { PendingFeedResolution } from "./pending-feed-resolution";
 import { givenCandidateInverse } from "./recheck";
+import { WakingSubscription } from "./waking-subscription";
 import { computeStringHash } from "../util/encoding";
 import { Trace } from "../util/trace";
 
@@ -330,6 +331,12 @@ export class ObserverImpl<T> implements Observer<T> {
      * observer for OR semantics.
      */
     private branches: ObserverBranch[];
+    /**
+     * The feeds an intersected subscription asks the network for: its own
+     * specification and givens, never the intersected branches. `null` for
+     * every other observer, whose branches are what it fetches.
+     */
+    private waking: WakingSubscription | null = null;
     private stopped: boolean = false;
     private listenersAdded: boolean = false;
     private loadResolve: (() => void) | undefined;
@@ -802,6 +809,9 @@ export class ObserverImpl<T> implements Observer<T> {
         // Drop the progress listener a pending feed left behind (issue #394),
         // so a later batch fetches nothing and emits nothing.
         this.pendingResolution.stop();
+        if (this.waking) {
+            this.waking.stop();
+        }
         for (const branch of this.branches) {
             for (const level of branch.levels) {
                 for (const listener of level.listeners) {
@@ -843,6 +853,13 @@ export class ObserverImpl<T> implements Observer<T> {
         if (passthrough) {
             return;
         }
+        if (this.stopped) {
+            return;
+        }
+        // The branches are evaluated here, against the local graph. What the
+        // network is asked for stays the caller's own specification and
+        // givens (jinaga-spec#93).
+        this.waking = new WakingSubscription(this.factManager, this.given, originalSpec, branches);
         const previousGivenHash = this.givenHash;
         // Every branch's intersected spec shares the same augmented given
         // shape — the synthetic `distributionUser` given is appended with
@@ -899,6 +916,18 @@ export class ObserverImpl<T> implements Observer<T> {
         // surfaced as diagnostics (issue #207 W5/W6). Array.push from the
         // concurrent branch callbacks is safe on JS's single thread.
         const decisions: FeedDecision[] = [];
+        if (this.waking) {
+            const waking = this.waking;
+            const wakingDecisions = await waking.open();
+            if (this.stopped) {
+                return;
+            }
+            decisions.push(...wakingDecisions);
+            this.recordPendingFeeds(wakingDecisions);
+            this.registerClearingListeners(waking.heldFeeds, wakingDecisions);
+            this.captureDiagnostics('subscribe', decisions);
+            return;
+        }
         await Promise.all(this.branches.map(async branch => {
             const { feeds, decisions: branchDecisions } = await this.factManager.subscribe(this.given, branch.specification);
             if (this.stopped) {
@@ -936,11 +965,18 @@ export class ObserverImpl<T> implements Observer<T> {
      */
     private async fetchOnce() {
         const decisions: FeedDecision[] = [];
-        await Promise.all(this.branches.map(async branch => {
-            const branchDecisions = await this.factManager.fetch(this.given, branch.specification);
-            decisions.push(...branchDecisions);
-            this.recordPendingFeeds(branchDecisions);
-        }));
+        if (this.waking) {
+            const wakingDecisions = await this.waking.fetch();
+            decisions.push(...wakingDecisions);
+            this.recordPendingFeeds(wakingDecisions);
+        }
+        else {
+            await Promise.all(this.branches.map(async branch => {
+                const branchDecisions = await this.factManager.fetch(this.given, branch.specification);
+                decisions.push(...branchDecisions);
+                this.recordPendingFeeds(branchDecisions);
+            }));
+        }
         this.captureDiagnostics(this.keepAlive ? 'subscribe' : 'watch', decisions);
         if (!this.keepAlive) {
             // A watch holds nothing open, so a feed answered pending
