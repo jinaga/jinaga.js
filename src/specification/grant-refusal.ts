@@ -1,5 +1,5 @@
 import { feedForm } from "./feeds";
-import { Grant, GrantContext, beforeIn, grantContext, grantInsideCondition, grantWrittenAfter, needed, negativesOf, paths, reach } from "./grants";
+import { Grant, beforeIn, grantContext, grantInsideCondition, grantWrittenAfter, needed, negativesOf, paths, reach } from "./grants";
 import { relabelMatches } from "./inverse-candidates";
 import { Invalid } from "./invalid";
 import { Condition, Match, Projection, Specification } from "./specification";
@@ -193,7 +193,6 @@ function sitesOf(specification: Specification): Map<string, Site> {
 interface Described {
     tagged: Tagged;
     form: Specification;
-    context: GrantContext;
     sites: Map<string, Site>;
     /** A label of the form as written; a gate, which the author did not write, as the given it stands for. */
     name: (label: string) => string;
@@ -202,11 +201,11 @@ interface Described {
 function described(specification: Specification): Described {
     const copy = tagged(specification);
     const form = feedForm(copy.specification);
+    // A gate the author did not write is one placement adds, at the top level.
     const context = grantContext(form);
     return {
         tagged: copy,
         form,
-        context,
         sites: sitesOf(copy.specification),
         name: label => copy.written.get(label) ?? context.gates.get(label) ?? label
     };
@@ -628,15 +627,15 @@ function describeRefusal(specification: Specification): string {
 }
 
 /** The givens the grant joins that the host and the matches it needs do not reach. */
-function givensOnlyGrantReaches(d: Described, { grant, host, level: L }: Grant): string[] {
-    const reached = reach(d.context, [...needed(host, beforeIn(L, host)), host]);
-    return [...new Set(reach(d.context, [grant]).filter(given => !reached.includes(given)))];
+function givensOnlyGrantReaches({ grant, host, level: L, context }: Grant): string[] {
+    const reached = reach(context, [...needed(host, beforeIn(L, host)), host]);
+    return [...new Set(reach(context, [grant]).filter(given => !reached.includes(given)))];
 }
 
 function describeGrantAfter(d: Described, refusal: Refusal): string {
     const found = refusal.found;
     const grant = d.name(found.grant.unknown.name);
-    const givens = givensOnlyGrantReaches(d, found);
+    const givens = givensOnlyGrantReaches(found);
     const checked = checkedWith(d, found.host);
     const site = d.sites.get(found.host.unknown.name);
     const cut = `The feed that carries the facts of such a condition is cut before it reaches '${grant}', ` +
@@ -693,8 +692,8 @@ function describeGrantInside(d: Described, refusal: Refusal): string {
     const host = site ? `'${d.name(found.host.unknown.name)}'` : `the given '${d.name(found.host.unknown.name)}'`;
     // As `grantInsideCondition` reads them: the grant's own paths, against the
     // host's own paths and the matches the host needs.
-    const reached = reach(d.context, [...needed(found.host, beforeIn(L, found.host)), paths(found.host)]);
-    const givens = [...new Set(reach(d.context, [paths(found.grant)]).filter(given => !reached.includes(given)))];
+    const reached = reach(found.context, [...needed(found.host, beforeIn(L, found.host)), paths(found.host)]);
+    const givens = [...new Set(reach(found.context, [paths(found.grant)]).filter(given => !reached.includes(given)))];
     // The host's negative conditions outside the grant, where they are written.
     const ofGrant = new Set(checkedWith(d, found.grant).map(c => c.first));
     const outside = checkedWith(d, found.host).filter(c => !ofGrant.has(c.first));

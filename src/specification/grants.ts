@@ -81,21 +81,29 @@ const children = (projection: Projection): { matches: Match[]; projection: Proje
 const deepMatches = (matches: Match[]): Match[] =>
     matches.flatMap(m => [m, ...m.conditions.flatMap(c => c.type === "existential" ? deepMatches(c.matches) : [])]);
 
-/** The matches of every child specification at every depth. */
-const childMatches = (projection: Projection): Match[] =>
-    children(projection).flatMap(c => [...c.matches, ...childMatches(c.projection)]);
+/**
+ * The descendants of a specification: for its top level and for each child
+ * specification at every depth, the lists of matches from the top level down
+ * to it.
+ */
+const descendants = (matches: Match[], projection: Projection): Match[][][] =>
+    [[matches], ...children(projection).flatMap(c => descendants(c.matches, c.projection).map(d => [matches, ...d]))];
 
 /**
- * The givens of `specification`, and its gates, read from every match at
- * every depth (`Specification.grantCtx`). A gate is a match whose only path
- * condition binds it to a given with no roles, or to an earlier gate, which
- * stands for the same given. The form is renamed apart, so a gate's label
- * names it alone.
+ * The givens of `specification`, and the gates of `matches`, read from each
+ * match at every depth of condition (after `Specification.grantCtx`, which
+ * reads the gates of every match of the specification). A gate is a
+ * match whose only path condition binds it to a given with no roles, or to an
+ * earlier gate, which stands for the same given. The matches are those of one
+ * descendant, by default the top level: the form is renamed apart within a
+ * descendant, so there a gate's label names it alone, but sibling child
+ * specifications may each declare a label of the same name, bound to
+ * different givens.
  */
-export function grantContext(specification: Specification): GrantContext {
+export function grantContext(specification: Specification, matches: Match[] = specification.matches): GrantContext {
     const givens = specification.given.map(g => g.label.name);
     const gates = new Map<string, string>();
-    for (const match of deepMatches([...specification.matches, ...childMatches(specification.projection)])) {
+    for (const match of deepMatches(matches)) {
         const pathConditions = match.conditions.filter(isPathCondition);
         if (pathConditions.length !== 1) {
             continue;
@@ -148,10 +156,6 @@ export function grants(context: GrantContext, matches: Match[], match: Match): M
         (!joinsOther(context, matches, p, match) || before.some(x => x.unknown.name === p.unknown.name)));
 }
 
-/** The match lists of the child specifications of a projection, at every depth (`Projection.childLevels`). */
-const childLevels = (projection: Projection): Match[][] =>
-    children(projection).flatMap(c => [c.matches, ...childLevels(c.projection)]);
-
 /**
  * The levels the feeds are cut at below the level `matches`
  * (`restorationLevels`): each negative condition of a negative condition of
@@ -161,19 +165,32 @@ const childLevels = (projection: Projection): Match[][] =>
 const restorationLevels = (matches: Match[]): Match[][] =>
     matches.flatMap(m => negativesOf([m]).flatMap(ns => negativesOf(ns).flatMap(inner => [inner, ...restorationLevels(inner)])));
 
+/** A level the feeds are cut at, and the grant context of the descendant it belongs to. */
+export interface GrantLevel {
+    level: Match[];
+    context: GrantContext;
+}
+
 /**
  * The levels of `specification` the feeds are cut at
  * (`Specification.grantLevels`): its matches, each child specification's at
- * every depth, and the restorations below each.
+ * every depth, and the restorations below each. Each is read with the gates
+ * of its own descendant: the matches from the top level down to it, never a
+ * sibling's.
  */
-export const grantLevels = (specification: Specification): Match[][] =>
-    [specification.matches, ...childLevels(specification.projection)].flatMap(L => [L, ...restorationLevels(L)]);
+export const grantLevels = (specification: Specification): GrantLevel[] =>
+    descendants(specification.matches, specification.projection).flatMap(lists => {
+        const context = grantContext(specification, lists.flat());
+        const L = lists[lists.length - 1];
+        return [L, ...restorationLevels(L)].map(level => ({ level, context }));
+    });
 
-/** A grant, the match it grants access to, and the level that holds the match. */
+/** A grant, the match it grants access to, the level that holds the match, and the context it is read in. */
 export interface Grant {
     grant: Match;
     host: Match;
     level: Match[];
+    context: GrantContext;
 }
 
 /**
@@ -183,8 +200,7 @@ export interface Grant {
  * grants.
  */
 export function grantWrittenAfter(specification: Specification): Grant | undefined {
-    const context = grantContext(specification);
-    for (const L of grantLevels(specification)) {
+    for (const { level: L, context } of grantLevels(specification)) {
         for (const host of L) {
             if (negativesOf([host]).length === 0) {
                 continue;
@@ -192,7 +208,7 @@ export function grantWrittenAfter(specification: Specification): Grant | undefin
             const before = beforeIn(L, host);
             const grant = grants(context, L, host).find(p => !before.some(x => x.unknown.name === p.unknown.name));
             if (grant) {
-                return { grant, host, level: L };
+                return { grant, host, level: L, context };
             }
         }
     }
@@ -217,12 +233,11 @@ const innerGrants = (context: GrantContext, matches: Match[], host: Match): Matc
  * and those of matches inside it, may share the match with it.
  */
 export function grantInsideCondition(specification: Specification): Grant | undefined {
-    const context = grantContext(specification);
-    for (const L of grantLevels(specification)) {
+    for (const { level: L, context } of grantLevels(specification)) {
         for (const host of L) {
             const grant = innerGrants(context, L, host).find(p => negativesOf([host]).length !== negativesOf([p]).length);
             if (grant) {
-                return { grant, host, level: L };
+                return { grant, host, level: L, context };
             }
         }
     }

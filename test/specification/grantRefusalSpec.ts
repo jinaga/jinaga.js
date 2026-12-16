@@ -595,6 +595,38 @@ describe("The refusal of a grant that no rewrite it tries resolves", () => {
     });
 });
 
+describe("The refusal of a grant in a child specification beside a sibling that declares a gate of the same name", () => {
+    // Both children declare 'g', each bound to a given with no roles, so each
+    // stands for its given: 'c' in one, 'u' in the other. The membership joins
+    // the user through 'g', which the document does not reach, so it grants
+    // the document. Read with the sibling's 'g', it would join only the
+    // company, which the document reaches, and the grant would go unseen.
+    const a = `a = { g: Company [ g = c ] p: Project [ p->company: Company = g ] } => p`;
+    const b = `b = {
+            d: Document [ d->company: Company = c !E { y: Deleted [ y->document: Document = d ] } ]
+            g: User [ g = u ]
+            m: Membership [ m->user: User = g m->company: Company = c ]
+        } => d`;
+    const read = (children: string[]) => `(c: Company, u: User) { } => { ${children.join("\n")} }`;
+
+    it("is refused, with the same message, whichever child is written first", () => {
+        const first = expectMisplacedGrant(refusalOf(() => parse(read([a, b]))));
+        const second = expectMisplacedGrant(refusalOf(() => parse(read([b, a]))));
+        expect(first.message).toContain("The match 'd' is granted by 'm', written after it: 'm' joins the given 'u'");
+        expect(first.message).toEqual(second.message);
+    });
+
+    it("is accepted when each child's gate of that name is bound to the same given and the grants are written first", () => {
+        const other = `b = {
+            g: Company [ g = c ]
+            m: Membership [ m->user: User = u m->company: Company = g ]
+            d: Document [ d->company: Company = g !E { y: Deleted [ y->document: Document = d ] } ]
+        } => d`;
+        expect(() => parse(read([a, other]))).not.toThrow();
+        expect(() => parse(read([other, a]))).not.toThrow();
+    });
+});
+
 describe("Writings that are not refused", () => {
     it("accepts a grant written after a match with no negative condition", () => {
         expect(() => parse(`(c: Company, u: User) {
