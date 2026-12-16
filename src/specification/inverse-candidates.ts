@@ -199,7 +199,7 @@ const reverse = (e: Edge): Edge => ({
 });
 
 /** Labels the matches name but do not bind; `inner` holds the labels bound around them. */
-function freeInMatches(inner: string[], ms: Match[]): string[] {
+export function freeInMatches(inner: string[], ms: Match[]): string[] {
     return ms.flatMap(m => freeInConditions(inner, m.conditions));
 }
 
@@ -209,8 +209,26 @@ function freeInConditions(inner: string[], cs: Condition[]): string[] {
         : freeInMatches([...inner, ...c.matches.map(m => m.unknown.name)], c.matches));
 }
 
-const freeLabels = (c: Condition): string[] =>
+/** Every label a condition names from outside itself. */
+export const freeLabels = (c: Condition): string[] =>
     isPathCondition(c) ? [c.labelRight] : freeInMatches(c.matches.map(m => m.unknown.name), c.matches);
+
+/**
+ * The givens these matches name, in their path conditions or in the filters of
+ * their negative conditions (`usedGivens`).
+ *
+ * Only the specification's own matches are read, as `usedGivens` reads them.
+ * A condition on a given is not a match: it filters the one row its given
+ * contributes, and `asFeed` takes a feed's givens without their conditions, so
+ * a given named only inside its own condition is used by nothing and is left
+ * out. Counting it, while a condition on a given contributes no edge, would
+ * refuse `(office, company [E { o [o->company = company, o = office] }]) { }`,
+ * which this library parses and its storage conformance kit reads.
+ */
+export function usedGivens(given: SpecificationGiven[], matches: Match[]): SpecificationGiven[] {
+    const free = freeInMatches([], matches);
+    return given.filter(g => free.includes(g.label.name));
+}
 
 /** First what the new fact reaches, then what the givens reach; `null` if anything is left. */
 function orderFromPin(givens: string[], ms: Match[]): Match[] | null {
@@ -339,13 +357,13 @@ export function reorderInverse(inverse: Specification): Specification {
 /* ---------------- Conditions on a given, reduced as jinaga-spec proves ---------------- */
 
 /** Every label a list of matches declares or names, at any depth. */
-function labelsInMatches(matches: Match[]): string[] {
+export function labelsInMatches(matches: Match[]): string[] {
     return matches.flatMap(m => [m.unknown.name, ...m.conditions.flatMap(c =>
         c.type === "path" ? [c.labelRight] : labelsInMatches(c.matches))]);
 }
 
 /** Every label a projection names, including those inside nested specifications. */
-function labelsInProjection(projection: Projection): string[] {
+export function labelsInProjection(projection: Projection): string[] {
     switch (projection.type) {
         case "fact": case "field": case "hash": case "time": return [projection.label];
         case "composite": return projection.components.flatMap(c =>
@@ -356,13 +374,25 @@ function labelsInProjection(projection: Projection): string[] {
 }
 
 /** The matches with every label they declare or name, at every depth, replaced by `f(label)`. */
-function relabelMatches(f: (label: string) => string, matches: Match[]): Match[] {
+export function relabelMatches(f: (label: string) => string, matches: Match[]): Match[] {
     return matches.map(m => ({
         unknown: { ...m.unknown, name: f(m.unknown.name) },
         conditions: m.conditions.map(c => c.type === "path"
             ? { ...c, labelRight: f(c.labelRight) }
             : { ...c, matches: relabelMatches(f, c.matches) })
     }));
+}
+
+/** The first `k` of `given`, `given2`, `given3`, ... not in `used` (jinaga-spec's `freshLabels`). */
+export function freshLabels(used: string[], k: number): string[] {
+    const labels: string[] = [];
+    for (let index = 1; labels.length < k; index++) {
+        const label = index === 1 ? "given" : `given${index}`;
+        if (!used.includes(label)) {
+            labels.push(label);
+        }
+    }
+    return labels;
 }
 
 /**
@@ -395,11 +425,7 @@ export function reduceGivenConditions(specification: Specification): Specificati
         ...labelsInMatches(specification.matches),
         ...labelsInProjection(specification.projection)
     ]);
-    let k = 1;
-    while (used.has(k === 1 ? "given" : `given${k}`)) {
-        k++;
-    }
-    const label = k === 1 ? "given" : `given${k}`;
+    const [label] = freshLabels([...used], 1);
     return {
         given: specification.given.map(g => ({ label: g.label, conditions: [] })),
         matches: [

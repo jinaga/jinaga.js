@@ -215,26 +215,20 @@ describe("Disconnected specification detection at parse time", () => {
             .toThrow(Invalid);
     });
 
-    it("allows a given whose only use is inside its own condition", () => {
-        // p1 is named by no match of the specification, only by the match
-        // inside its own condition. `usedGivens` reads the specification's
-        // matches, as the proved check does, and a condition on a given is not
-        // one: it filters the single row its given contributes and joins
-        // nothing. So p1 is an unused given, which is allowed
-        // (jinaga/jinaga-spec#60).
+    it("refuses a condition on a given that no match joins", () => {
+        // The feeds of a condition on a given are cut from its gate, a match
+        // bound to that given, `x: Root [x = p1, !E {...}]` (jinaga-spec's
+        // `reduceGivenConditions` and `placeGivens`). The gate is how a feed
+        // carries the `Opened` facts that decide the condition, and it uses
+        // `p1`. Here nothing joins the gate to `t`, which joins only `p2`, so
+        // the feed that holds both is the product of two chains. jinaga-spec
+        // refuses the same specification (its gate vector
+        // `given-condition-other-given`). A given that no match and no
+        // condition uses is still allowed (jinaga/jinaga-spec#60).
         //
-        // Counting such a given instead, while a condition on a given
-        // contributes no edge, refuses the shape `givenConditionsSpec` and
-        // `src/conformance/storage-conformance.ts` both read, where one
-        // given's condition references a prior given.
-        //
-        // `invertSpecification` cannot invert an unused given: it promotes a
-        // given's conditions to a match's and reaches `shakeTree`, which
-        // refuses it as a plain error rather than as a client error. That is
-        // true of every unused given, not of this shape in particular, and
-        // jinaga-spec's inverse vectors record it on `unused-given` and
-        // `no-matches-two-givens` as a change today's `invertSpecification`
-        // misses.
+        // Before the feeds carried the condition, this specification was
+        // accepted, and a replica that synced through its feeds never received
+        // an `Opened` (jinaga/jinaga.js#449).
         expect(() => parseSpecification(`
             (p1: Root [
                 !E {
@@ -245,6 +239,22 @@ describe("Disconnected specification detection at parse time", () => {
             ], p2: Channel) {
                 t: Task [
                     t->channel: Channel = p2
+                ]
+            }`)).toThrow(DisconnectedSpecificationError);
+    });
+
+    it("allows a condition on a given that a match joins", () => {
+        expect(() => parseSpecification(`
+            (p1: Root [
+                !E {
+                    op: Opened [
+                        op->root: Root = p1
+                    ]
+                }
+            ], p2: Channel) {
+                t: Task [
+                    t->channel: Channel = p2
+                    t->root: Root = p1
                 ]
             }`)).not.toThrow();
     });

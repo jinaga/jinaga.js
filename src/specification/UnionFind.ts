@@ -1,5 +1,6 @@
 import { feedsOf } from "./feeds";
 import { Invalid } from "./invalid";
+import { usedGivens } from "./inverse-candidates";
 import { Match, Specification, SpecificationGiven, isPathCondition } from "./specification";
 
 export class DisconnectedSpecificationError extends Invalid {
@@ -200,30 +201,6 @@ function componentsOf(specification: Specification): { components: string[][]; t
         unionFind.ensureLabel(label);
     }
     return { components: unionFind.getConnectedComponents(), types };
-}
-
-/** Labels these matches name but do not bind. `bound` holds the labels bound around them. */
-function freeIn(bound: string[], matches: Match[]): string[] {
-    return matches.flatMap(match => match.conditions.flatMap(condition => isPathCondition(condition)
-        ? (bound.includes(condition.labelRight) ? [] : [condition.labelRight])
-        : freeIn([...bound, ...condition.matches.map(nested => nested.unknown.name)], condition.matches)));
-}
-
-/**
- * The givens these matches name, in their path conditions or in the filters of
- * their negative conditions (`usedGivens`).
- *
- * Only the specification's own matches are read, as `usedGivens` reads them.
- * A condition on a given is not a match: it filters the one row its given
- * contributes, and `asFeed` takes a feed's givens without their conditions, so
- * a given named only inside its own condition is used by nothing and is left
- * out. Counting it, while a condition on a given contributes no edge, would
- * refuse `(office, company [E { o [o->company = company, o = office] }]) { }`,
- * which this library parses and its storage conformance kit reads.
- */
-export function usedGivens(given: SpecificationGiven[], matches: Match[]): SpecificationGiven[] {
-    const free = freeIn([], matches);
-    return given.filter(g => free.includes(g.label.name));
 }
 
 /**

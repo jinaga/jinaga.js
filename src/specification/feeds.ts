@@ -1,4 +1,5 @@
 import { withDistinctLabels } from "./distinct-labels";
+import { placeGivens } from "./place-givens";
 import { ComponentProjection, ExistentialCondition, Label, Match, Specification, SpecificationGiven, emptySpecification, isExistentialCondition, isPathCondition } from "./specification";
 
 /**
@@ -46,6 +47,14 @@ interface PendingConditions {
  * chains nothing joins.
  */
 export function feedsOf(specification: Specification): Specification[] {
+    // Cut the feeds from the placed form. The cut below drops the conditions
+    // on the givens, so no feed would carry the facts that decide them, and it
+    // cuts every other condition with the match it is written on, which may
+    // not be the match whose labels it reads. Placing reduces each condition
+    // on a given onto a gate match bound to that given, where the cut gives it
+    // an excluding feed of its own, and moves every condition onto the match
+    // that binds what it reads. The placed form reads the same results.
+    specification = placeGivens(specification);
     // A feed joins the matches of one descendant, so each must declare a label
     // only once.
     specification = withDistinctLabels(specification);
