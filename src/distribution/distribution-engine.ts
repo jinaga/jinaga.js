@@ -22,6 +22,18 @@ export interface DistributionIntersectionBranch {
    * by one rule's user pattern.
    */
   specification: Specification;
+  /**
+   * Present on an intersected branch: the user query of the rule this branch
+   * lifts, and the facts its givens take under the correspondence that
+   * selected the rule (`Rule.covers`). A result of this query that names the
+   * reader is what can turn the rule's refusal of the caller's own feeds into
+   * service, so it is what a refused subscription listens to before it asks
+   * again (jinaga-spec#102). Absent on a passthrough branch.
+   */
+  userQuery?: {
+    start: FactReference[];
+    specification: Specification;
+  };
 }
 
 export interface DistributionIntersectionResult {
@@ -439,6 +451,13 @@ export class DistributionEngine {
    *   branch; the query path will continue to fail authorization, which is
    *   the right behavior — Phase 3 doesn't relax authorization, it makes
    *   it reactive.
+   *
+   * The intersected branches are for a subscriber to evaluate locally. Their
+   * feeds are not some rule's feeds -- the lifted user query's own feeds
+   * among them -- and hold facts no rule shares with the reader
+   * (jinaga-spec#93), so they are never to be served without the check.
+   * What a subscriber asks a replicator for is still its own specification,
+   * and each branch's `userQuery` says when to ask again.
    */
   async intersectForSubscribe(
     start: FactReference[],
@@ -479,7 +498,11 @@ export class DistributionEngine {
       : { type: User.Type, hash: "" };
     const branches: DistributionIntersectionBranch[] = matchingRules.map(({ user: ruleUserSpec, givenMapping }) => ({
       start: [...start, userRef],
-      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec, givenMapping)
+      specification: intersectSpecificationWithDistributionRule(specification, ruleUserSpec, givenMapping),
+      userQuery: {
+        start: ruleUserSpec.given.map(g => namedStart[givenMapping[g.label.name]]),
+        specification: ruleUserSpec
+      }
     }));
     return { branches, intersected: true };
   }
@@ -532,7 +555,7 @@ interface RuleIntersection {
  * Returns one entry per rule and mapping, in declaration order; an empty
  * array means no rule is applicable. Multiple matches express OR semantics:
  * any one of the returned user-specs being satisfied authorizes the
- * subscriber. The observer subscribes to one intersected branch per returned
+ * subscriber. The observer evaluates one intersected branch per returned
  * entry and deduplicates results across branches.
  */
 function findRulesForIntersection(

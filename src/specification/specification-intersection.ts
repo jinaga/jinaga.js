@@ -470,9 +470,9 @@ function bindRuleGivens(
  * **Not a security boundary.** The shape is trivially forgeable by a caller
  * (anyone can author a spec with a given named `distributionUser` of type
  * `Jinaga.User`), so this MUST NOT be used to bypass authorization checks.
- * The bypass for intersected feeds lives in `NetworkDistribution` as
- * runtime state populated only by the engine's own intersection — that
- * marker is unforgeable and is the one to trust. Keep this helper for
+ * Nor is there any other marker to trust: an intersected specification's
+ * feeds hold facts no rule shares with the reader (jinaga-spec#93), so a
+ * replicator decides each of them like any other feed. Keep this helper for
  * diagnostic/serialization purposes only.
  */
 export function specificationHasIntersection(specification: Specification): boolean {
