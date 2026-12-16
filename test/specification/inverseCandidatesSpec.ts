@@ -333,6 +333,12 @@ describe("inverse candidates", () => {
         // specification the theorem does not cover. Shapes 1 and 2 are
         // jinaga-spec's two given-condition vectors, whose `expected.reduced`
         // these are.
+        //
+        // Since jinaga-spec#165 (T18, "fix A") the later matches name the new
+        // match, the gate, where they named the given it is bound to, at every
+        // depth (`substLabel`), so the gate's conditions guard every match
+        // that reaches the given. The moved conditions and the projection
+        // still name the given.
 
         it("puts the only given's condition onto a match labelled given", () => {
             const specification: Specification = {
@@ -355,7 +361,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Task [
-        t->root: Root = p1
+        t->root: Root = given
     ]
 } => t
 `);
@@ -412,7 +418,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Task [
-        t->root: Root = given
+        t->root: Root = given2
     ]
 } => t
 `);
@@ -450,7 +456,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Task [
-        t->root: Root = p1
+        t->root: Root = given
     ]
 } => t
 `);
@@ -484,7 +490,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Reply [
-        t->message: Message = p2
+        t->message: Message = given
     ]
 } => t
 `);
@@ -523,7 +529,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Task [
-        t->root: Root = p1
+        t->root: Root = given2
     ]
 } => {
     subs = {
@@ -572,7 +578,7 @@ describe("inverse candidates", () => {
         }
     ]
     t: Task [
-        t->root: Root = p1
+        t->root: Root = given
     ]
 } => t
 `);
@@ -612,9 +618,61 @@ describe("inverse candidates", () => {
         }
     ]
     t: Reply [
-        t->message: Message = p1
+        t->message: Message = given
     ]
 } => t
+`);
+        });
+
+        it("names the gate in a later match's conditions at every depth, and leaves the projection naming the given", () => {
+            // jinaga-spec's `reduceGivenConditions` relabels the later matches
+            // with `substLabel g0 x` through `relabelMatches`, which descends
+            // into existential conditions; the gate's own conditions and the
+            // projection are not relabelled.
+            const specification: Specification = {
+                given: [{
+                    label: { name: "p1", type: "Root" },
+                    conditions: [notExists([match("ar", "Archived", [path("root", "Root", "p1")])])]
+                }],
+                matches: [match("t", "Task", [
+                    path("root", "Root", "p1"),
+                    notExists([match("d", "Deleted", [
+                        path("task", "Task", "t"),
+                        path("root", "Root", "p1")
+                    ])])
+                ])],
+                projection: {
+                    type: "composite",
+                    components: [
+                        { type: "fact", name: "root", label: "p1" },
+                        { type: "fact", name: "task", label: "t" }
+                    ]
+                }
+            };
+
+            expect(reducedDescription(specification)).toEqual(
+`(p1: Root) {
+    given: Root [
+        given = p1
+        !E {
+            ar: Archived [
+                ar->root: Root = p1
+            ]
+        }
+    ]
+    t: Task [
+        t->root: Root = given
+        !E {
+            d: Deleted [
+                d->task: Task = t
+                d->root: Root = given
+            ]
+        }
+    ]
+} => {
+    root = p1
+    task = t
+}
 `);
         });
 
