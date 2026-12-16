@@ -133,7 +133,7 @@ const levelEdges = (rep: (n: string) => string, outer: Label[], ms: Match[]): Ed
         : [])).filter(e => !trivial(e)), edgeEq);
 
 /** The form of the level `ms`, with the flag `e`, inside the labels `outer` (`levelForm`). */
-function levelForm(e: boolean, rep: (n: string) => string, outer: Label[], ms: Match[]): Form {
+export function levelForm(e: boolean, rep: (n: string) => string, outer: Label[], ms: Match[]): Form {
     return {
         exists: e,
         nodes: levelFacts(rep, outer, ms, true),
@@ -253,7 +253,7 @@ const formGraph = (outer: string[], F: Form): CGraph => ({
 });
 
 /** The canonical order of a form's nodes inside the labels `outer`, and its key (`Form.canon`). */
-function canon(outer: string[], F: Form): [string[], Key] {
+export function canon(outer: string[], F: Form): [string[], Key] {
     const key = (o: string[]): Key =>
         levelKey(outer, o, F.exists, F.nodes, F.typed, F.edges, F.conds.map(c => canon([...outer, ...o], c)[1]));
     const names = F.nodes.map(l => l.name);

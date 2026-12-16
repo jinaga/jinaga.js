@@ -1,3 +1,4 @@
+import { collapseRepeatedConditions } from "./collapse";
 import { withDistinctLabels } from "./distinct-labels";
 import { placeGivens } from "./place-givens";
 import { ComponentProjection, ExistentialCondition, Label, Match, Specification, SpecificationGiven, emptySpecification, isExistentialCondition, isPathCondition } from "./specification";
@@ -61,6 +62,13 @@ export function feedsOf(specification: Specification): Specification[] {
     // A feed joins the matches of one descendant, so each must declare a label
     // only once.
     specification = withDistinctLabels(specification);
+    // A condition written twice on one match means what it means written
+    // once, so the two writings are cut into the same feeds. Collapsing
+    // compares the conditions of one match, so it runs after placing has moved
+    // each condition onto the match that binds what it reads, and it keys a
+    // condition by the labels in scope, so it runs once they are distinct. The
+    // read and the rule are both cut here, so they are collapsed alike.
+    specification = collapseRepeatedConditions(specification);
     const projectionComponents = specification.projection.type === "composite"
         ? specification.projection.components
         : [];
