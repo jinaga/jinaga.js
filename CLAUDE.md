@@ -73,7 +73,7 @@ A change in behavior needs a regression test that fails before the change and pa
 
 `ports/typescript/run-inverse-vectors.ts` runs the inverse vectors. Each carries a specification, a graph, the givens, the facts that arrive, the rows gained and lost, and the proven inverses. It requires that `MemoryStore` read those inverses to exactly the vector's candidate rows, so it gates this library's evaluation of a specification rather than its inversion of one. It also checks `src/specification/inverse-candidates.ts` against the proven inverses, skipping that while the file is absent, and reports — without failing — the vectors on which today's `invertSpecification` misses a change.
 
-`ports/typescript/run-feed-vectors.ts` runs the feed vectors. It requires that a replica holding what this library's `buildFeeds` delivers, with predecessors, read each vector's results, its child specifications' included, except on the vectors it names in `jinagaMisses`. It reports, without failing, where this library's feeds differ from the vector's or send a fact the vector's feeds withhold.
+`ports/typescript/run-feed-vectors.ts` runs the feed vectors. It requires that this library's `buildFeeds` give each vector's `grantFeeds`, the feeds a replicator serves, structurally and in order; that a replica holding what they deliver, with predecessors, read each vector's results, its child specifications' included; and that they send exactly the vector's `grantSends`. Where a feed a replicator would serve is not joined, this library must refuse the specification instead.
 
 To run them locally, check out jinaga-spec at the pinned commit (`git checkout $(cat /path/to/jinaga.js/conformance/jinaga-spec.ref)`), with `npm ci` done in this repository:
 
