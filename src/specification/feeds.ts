@@ -36,7 +36,6 @@ export function feedForm(specification: Specification): Specification {
     return collapseRepeatedConditions(specification);
 }
 
-
 /**
  * The feeds of a specification, with no check of its input.
  *

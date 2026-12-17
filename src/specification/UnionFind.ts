@@ -3,7 +3,8 @@ import { Invalid } from "./invalid";
 import { freeLabels, usedGivens } from "./inverse-candidates";
 import { withDistinctLabels } from "./distinct-labels";
 import { gatesOf, placeGivens } from "./place-givens";
-import { Condition, ExistentialCondition, Match, PathCondition, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
+import { needed } from "./grants";
+import { Condition, ExistentialCondition, Match, PathCondition, Projection, Specification, SpecificationGiven, isExistentialCondition, isPathCondition } from "./specification";
 
 export class DisconnectedSpecificationError extends Invalid {
     constructor(message: string) {
@@ -369,13 +370,115 @@ function describeDisconnection(specification: Specification, disconnection: Disc
     // condition is written on, the matches it names, and the matches that
     // grant access to it. A match that joins those chains, but that the
     // match holding the condition does not name, is not in that feed.
+    const sides = disconnection.components.map(component => new Set(component.map(label => written.name(label))));
     return "Disconnected specification detected. " + subgraphs +
         "The feed that carries the facts a negative condition reads holds the match the condition is written on, " +
         "the matches that match names, and the matches that grant access to it: those that join a given it does not reach. " +
         `Nothing among them joins the chains above, so that feed would be the product of ${chains} chains. ` +
-        "If a match joins them, give the match that holds the condition a path condition through it, " +
-        "so the feed carries it too. " +
-        independentParts;
+        joinAdvice(specification, sides);
+}
+
+/**
+ * A list of matches the author wrote at the top level or in a child
+ * specification, and the specification with that list replaced.
+ */
+interface WrittenList {
+    matches: Match[];
+    replace: (matches: Match[]) => Specification;
+}
+
+function writtenLists(specification: Specification): WrittenList[] {
+    const inProjection = (projection: Projection, rebuild: (projection: Projection) => Specification): WrittenList[] =>
+        projection.type !== "composite" ? [] : projection.components.flatMap((component, index) => {
+            if (component.type !== "specification") {
+                return [];
+            }
+            const withComponent = (changed: typeof component) => rebuild({
+                ...projection,
+                components: projection.components.map((c, i) => i === index ? changed : c)
+            });
+            return [
+                { matches: component.matches, replace: (matches: Match[]) => withComponent({ ...component, matches }) },
+                ...inProjection(component.projection, inner => withComponent({ ...component, projection: inner }))
+            ];
+        });
+    return [
+        { matches: specification.matches, replace: (matches: Match[]) => ({ ...specification, matches }) },
+        ...inProjection(specification.projection, projection => ({ ...specification, projection }))
+    ];
+}
+
+function describeRoles(roles: { name: string; predecessorType: string }[]): string {
+    return roles.map(role => `->${role.name}: ${role.predecessorType}`).join("");
+}
+
+/**
+ * What to do about a feed that the matches it must carry leave a product of
+ * the chains in `sides`, each a set of written labels.
+ *
+ * A match that joins the chains is carried when the match holding the
+ * condition names it. Where the holder and a joining match each have a path
+ * to the same label with no roles on its right, the holder may name the
+ * joining match by the same path: both reach that one fact, so the new
+ * condition holds wherever the old ones do, and the results are the same.
+ * That rewrite is offered only when it is accepted. A joining match written
+ * after the holder, or one that names it, cannot be named by it, and the
+ * refusal says so.
+ */
+function joinAdvice(specification: Specification, sides: Set<string>[]): string {
+    const sideOf = (label: string) => sides.findIndex(side => side.has(label));
+    const joins = (match: Match): boolean => {
+        const touched = new Set(match.conditions.filter(isPathCondition).map(c => sideOf(c.labelRight)).filter(i => i >= 0));
+        return touched.size > 1;
+    };
+    const blocked: string[] = [];
+    const blockedHolders: string[] = [];
+    for (const list of writtenLists(specification)) {
+        list.matches.forEach((holder, h) => {
+            if (!holder.conditions.some(c => isExistentialCondition(c) && !c.exists) || sideOf(holder.unknown.name) < 0) {
+                return;
+            }
+            list.matches.forEach((joiner, j) => {
+                // A match written before the holder can be named by it; the
+                // rewrite below tries that.
+                if (j <= h || !joins(joiner)) {
+                    return;
+                }
+                const namesHolder = needed(joiner, list.matches.slice(0, j)).some(x => x.unknown.name === holder.unknown.name);
+                const why = namesHolder ? `is written after '${holder.unknown.name}' and names it` : `is written after '${holder.unknown.name}'`;
+                blocked.push(`'${joiner.unknown.name}' joins them, but it ${why}, so '${holder.unknown.name}' cannot name it.`);
+                blockedHolders.push(holder.unknown.name);
+            });
+        });
+    }
+    for (const list of writtenLists(specification)) {
+        for (let h = 0; h < list.matches.length; h++) {
+            const holder = list.matches[h];
+            if (!holder.conditions.some(c => isExistentialCondition(c) && !c.exists)) {
+                continue;
+            }
+            for (let j = 0; j < h; j++) {
+                const joiner = list.matches[j];
+                for (const own of holder.conditions.filter(isPathCondition).filter(c => c.rolesRight.length === 0)) {
+                    for (const other of joiner.conditions.filter(isPathCondition).filter(c => c.rolesRight.length === 0 && c.labelRight === own.labelRight)) {
+                        const condition: PathCondition = { type: "path", rolesLeft: own.rolesLeft, labelRight: joiner.unknown.name, rolesRight: other.rolesLeft };
+                        const rewritten = list.replace(list.matches.map((m, i) => i === h ? { ...m, conditions: [...m.conditions, condition] } : m));
+                        if (findDisconnection(rewritten) !== undefined) {
+                            continue;
+                        }
+                        const path = `${holder.unknown.name}${describeRoles(own.rolesLeft)} = ${joiner.unknown.name}${describeRoles(other.rolesLeft)}`;
+                        return `'${joiner.unknown.name}' joins them, and '${holder.unknown.name}' does not name it. ` +
+                            `Give '${holder.unknown.name}' the path condition '${path}', so the feed carries '${joiner.unknown.name}' too. ` +
+                            `Both sides reach the same '${own.labelRight}', so the results are the same.`;
+                    }
+                }
+            }
+        }
+    }
+    const holder = blockedHolders.length > 0 ? `'${blockedHolders[0]}'` : "the match that holds the condition";
+    const holders = `Join them with a match written before ${holder} that does not name it, ` +
+        `and give ${holder} a path condition through that match; or read the chains apart. `;
+    return (blocked.length > 0 ? [...new Set(blocked)].join(" ") + " " : "") + holders + independentParts;
 }
 
 /**
@@ -385,16 +488,30 @@ function describeDisconnection(specification: Specification, disconnection: Disc
  */
 function writtenLabels(specification: Specification, types: Map<string, string>): { name: (label: string) => string; types: Map<string, string> } {
     const gates = gatesOf(specification);
-    const declared = new Map<string, string>();
+    // Every label the author declares, at any depth and in every child
+    // specification, with each type it is declared with.
+    const declared = new Map<string, Set<string>>();
+    const add = (name: string, type: string) => (declared.get(name) ?? declared.set(name, new Set()).get(name)!).add(type);
     const declare = (matches: Match[]) => matches.forEach(match => {
-        declared.set(match.unknown.name, match.unknown.type);
+        add(match.unknown.name, match.unknown.type);
         match.conditions.forEach(condition => { if (!isPathCondition(condition)) declare(condition.matches); });
     });
+    const declareProjection = (projection: Projection) => {
+        if (projection.type === "composite") {
+            projection.components.forEach(component => {
+                if (component.type === "specification") {
+                    declare(component.matches);
+                    declareProjection(component.projection);
+                }
+            });
+        }
+    };
     specification.given.forEach(given => {
-        declared.set(given.label.name, given.label.type);
+        add(given.label.name, given.label.type);
         given.conditions.forEach(condition => declare(condition.matches));
     });
     declare(specification.matches);
+    declareProjection(specification.projection);
     const name = (label: string): string => {
         const gate = gates.get(label);
         if (gate) {
@@ -404,7 +521,7 @@ function writtenLabels(specification: Specification, types: Map<string, string>)
             return label;
         }
         const repeated = [...declared.keys()]
-            .filter(w => declared.get(w) === types.get(label) && label.startsWith(w) && /^\d+$/.test(label.slice(w.length)))
+            .filter(w => declared.get(w)!.has(types.get(label) ?? "") && label.startsWith(w) && /^\d+$/.test(label.slice(w.length)))
             .sort((a, b) => b.length - a.length);
         return repeated[0] ?? label;
     };
