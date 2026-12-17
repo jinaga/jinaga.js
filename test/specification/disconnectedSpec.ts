@@ -660,3 +660,86 @@ describe("The refusal of a feed that a condition on a given makes a product", ()
             } => t`)).not.toThrow();
     });
 });
+
+describe("The refusal of a feed that the matches it carries leave a product", () => {
+    // The feed of a negative condition carries the match the condition is
+    // written on, the matches that match names, and its grants. A match that
+    // joins those chains is in the feed only if the holder names it.
+
+    function refusal(text: string): string {
+        try {
+            parseSpecification(text);
+        }
+        catch (error) {
+            expect(error).toBeInstanceOf(DisconnectedSpecificationError);
+            return (error as Error).message;
+        }
+        throw new Error("The specification was accepted.");
+    }
+
+    /** The team alerts of vector `own-paths-team-alerts`, with matches written before and after the alert. */
+    function teamAlerts(before: string, after: string, alert = "m->team: Team = t"): string {
+        return `
+            (o: Organization, u: User) {
+                p: Project [ p->organization: Organization = o ]
+                t: Team [ t->lead: User = u ]
+                ${before}
+                m: Alert [
+                    ${alert}
+                    !E { d: Resolution [ d->alert: Alert = m  d->project: Project = p ] }
+                    !E { c: Retraction [ c->alert: Alert = m ] }
+                ]
+                ${after}
+            } => m`;
+    }
+
+    it("offers a path condition through the joining match, and the rewrite is accepted", () => {
+        const assignment = "z: Assignment [ z->team: Team = t  z->project: Project = p ]";
+        const message = refusal(teamAlerts(assignment, ""));
+
+        expect(message).toContain("'z' joins them, and 'm' does not name it.");
+        const offered = [...message.matchAll(/the path condition '([^']+)'/g)].map(m => m[1]);
+        expect(offered).toEqual(["m->team: Team = z->team: Team"]);
+
+        // Following the advice: add the offered condition to the alert.
+        expect(() => parseSpecification(teamAlerts(assignment, "", `m->team: Team = t\n${offered[0]}`))).not.toThrow();
+    });
+
+    it("says the joining match names the holder, and offers no path", () => {
+        const message = refusal(teamAlerts("", "z: Assignment [ z->alert: Alert = m  z->project: Project = p ]"));
+
+        expect(message).toContain("'z' joins them, but it is written after 'm' and names it, so 'm' cannot name it.");
+        expect(message).toContain("Join them with a match written before 'm' that does not name it");
+        expect(message).not.toContain("the path condition '");
+    });
+
+    it("says the joining match is written after the holder, and offers no path", () => {
+        const message = refusal(teamAlerts("", "z: Assignment [ z->team: Team = t  z->project: Project = p ]"));
+
+        expect(message).toContain("'z' joins them, but it is written after 'm', so 'm' cannot name it.");
+        expect(message).not.toContain("the path condition '");
+    });
+});
+
+describe("The refusal of a child specification", () => {
+    it("names a label the child declares twice as the author wrote it", () => {
+        // The check reads the child renamed apart, where the second 'd' is
+        // 'd2'. The refusal reads the labels a child declares too, so it
+        // names both as 'd'.
+        let message = "";
+        try {
+            parseSpecification(`
+                (g0: A, g1: B) { } => {
+                    c = {
+                        x: X [ x->b: B = g1  !E { d: D [ d->x: X = x ] } ]
+                        y: Y [ y->a: A = g0  !E { d: D [ d->y: Y = y ] } ]
+                    } => x
+                }`);
+        }
+        catch (error) {
+            expect(error).toBeInstanceOf(DisconnectedSpecificationError);
+            message = (error as Error).message;
+        }
+        expect(message).toContain("Subgraph 1: ['x:X', 'g1:B', 'd:D']; Subgraph 2: ['y:Y', 'g0:A', 'd:D']");
+    });
+});

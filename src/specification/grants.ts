@@ -72,7 +72,7 @@ export interface GrantContext {
 }
 
 /** The child specifications of a projection, each as its matches and projection. */
-const children = (projection: Projection): { matches: Match[]; projection: Projection }[] =>
+export const children = (projection: Projection): { matches: Match[]; projection: Projection }[] =>
     projection.type === "composite"
         ? projection.components.flatMap(c => c.type === "specification" ? [{ matches: c.matches, projection: c.projection }] : [])
         : [];

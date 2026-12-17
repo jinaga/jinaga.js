@@ -154,13 +154,17 @@ describe("a specification whose feeds would be a product", () => {
         expectSidesNamed(error.message, ["u:U", "p:P", "x:X"], ["e:E"]);
     });
 
-    it("refuses two chains that only a condition on a given names together", () => {
-        // A condition on a given filters the one row that given contributes;
-        // it joins nothing, so a feed takes its givens without their
-        // conditions. Counting the labels such a condition names as joins
-        // accepted this specification, and its matches walk only predecessors,
-        // so it has no feed for clause 3 to read either.
-        const error = refusal({
+    it("accepts two chains that a condition on a given joins, once the condition is placed", () => {
+        // The check reads the form the feeds are cut from, where a condition
+        // on a given is placed on a gate match bound to that given. This one
+        // reads both givens, so its gate joins them: the descendant is
+        // connected, and the one feed that walks a successor edge, the
+        // excluding feed of the flag, holds the gate and the flag, joined by
+        // their path conditions. jinaga-spec accepts it the same way, with
+        // the condition reduced onto a gate (`Specification.isFeedBindable`).
+        // Read as written, with the condition dropped, the two chains were
+        // apart, and this was refused.
+        const specification: Specification = {
             given: [
                 {
                     label: { name: "p1", type: "Post" },
@@ -181,8 +185,9 @@ describe("a specification whose feeds would be a product", () => {
                     { type: "fact", name: "b", label: "b" }
                 ]
             }
-        });
-        expectSidesNamed(error.message, ["a:Author", "p1:Post"], ["b:Author", "p2:Post"]);
+        };
+        expect(wellFormedErrors(specification)).toEqual([]);
+        expect(() => detectDisconnectedSpecification(specification)).not.toThrow();
     });
 
     it("refuses P where feeds are built, rather than returning feeds", () => {

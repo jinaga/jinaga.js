@@ -11,7 +11,7 @@ import { cancelledAfterPositive, cancelledBySecond, cancelledTwice, cancelledWit
 // one of its negative conditions fails, so a delete that is both restored and
 // undone was in neither restoring feed, and no feed delivered the event's name.
 //
-// The odd-parity side of `addConditions`. The even-parity side, where a
+// This covers the conditions of an excluded fact. The other side, where a
 // restoring branch restores a result and does carry the conditions still
 // waiting on it (#368), is covered by siblingConditionFeedSpec.ts.
 
