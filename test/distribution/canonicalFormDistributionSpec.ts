@@ -1,4 +1,4 @@
-import { DistributionEngine, DistributionRules, FactEnvelope, FactReference, MemoryStore, Specification, SpecificationParser, buildFeeds } from "@src";
+import { DistributionEngine, DistributionResult, DistributionRules, FactEnvelope, FactReference, MemoryStore, Specification, SpecificationParser, buildFeeds } from "@src";
 
 // DistributionEngine decides whether a rule covers a reader's feed by
 // jinaga-spec's canonical forms (#479): a feed is covered when it has the
@@ -26,8 +26,15 @@ function parse(text: string): Specification {
   return parser.parseSpecification();
 }
 
+/**
+ * The whole decision, not only its `type`, so that a test of a refusal can
+ * assert the denial code the engine reached it by. A refusal of the reader the
+ * rule's user query excludes is `principal-excluded`; one reached because no
+ * rule covered the feed at all is `no-matching-rule`, and the two say different
+ * things about whether the engine compared what it was meant to compare.
+ */
 async function decide(rules: Rule[], proof: string, facts: Fact[], givens: number[], reader: number | null,
-  feedsOf: (specification: Specification) => Specification[] = buildFeeds) {
+  feedsOf: (specification: Specification) => Specification[] = buildFeeds): Promise<DistributionResult> {
   const types = new Map(facts.map(([id, type]) => [id, type]));
   const ref = (id: number): FactReference => ({ type: types.get(id)!, hash: String(id) });
   const envelopes: FactEnvelope[] = facts.map(([id, type, predecessors]) => {
@@ -47,8 +54,7 @@ async function decide(rules: Rule[], proof: string, facts: Fact[], givens: numbe
   const specification = parse(proof);
   const namedStart = Object.fromEntries(specification.given.map((g, i) => [g.label.name, ref(givens[i])]));
   const user = reader === null ? null : ref(reader);
-  const result = await engine.canDistributeToAll(feedsOf(specification), namedStart, user);
-  return result.type;
+  return await engine.canDistributeToAll(feedsOf(specification), namedStart, user);
 }
 
 describe("distribution by canonical forms", () => {
@@ -114,22 +120,21 @@ describe("distribution by canonical forms", () => {
       [10, "Document", [["group", 1]]]
     ];
     it("admits reader 100 with givens [1]", async () => {
-      expect(await decide(rules, proof, facts, [1], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [1], 100)).type).toBe("success");
     });
     it("refuses reader 102 with givens [1]", async () => {
-      expect(await decide(rules, proof, facts, [1], 102)).toBe("failure");
+      expect((await decide(rules, proof, facts, [1], 102)).type).toBe("failure");
     });
   });
 
   // fact-read/feeds-of-another-order: the rule shares a group's documents'
   // comments not hidden beside their tags not removed, comments first, with
-  // the group's members; Alice reads the same, tags first. Only the feed that
-  // keeps both negative conditions is decided here: it has the canonical form
-  // of the rule's, written in the other order (#362). The feeds that stop at
-  // one condition are cut as written by `buildFeeds`, so they differ between
-  // the two orders, and the read as a whole waits on cutting a rule at what
-  // each condition depends on (jinaga-spec#165 T15), which is feed
-  // construction.
+  // the group's members; Alice reads the same, tags first. This case decides
+  // only the feed that keeps both negative conditions, which has the canonical
+  // form of the rule's written in the other order (#362), and it stays because
+  // it isolates canonical comparison from feed construction: it is the one
+  // feed of this read whose decision does not depend on where `buildFeeds`
+  // cuts an excluding feed. The whole read is decided below.
   describe("feeds-of-another-order, the feed that keeps both negative conditions", () => {
     const rules = [
       rule(`
@@ -216,10 +221,115 @@ describe("distribution by canonical forms", () => {
       expect(bothConditions(parse(proof))).toHaveLength(1);
     });
     it("admits reader 100 with givens [1]", async () => {
-      expect(await decide(rules, proof, facts, [1], 100, bothConditions)).toBe("success");
+      expect((await decide(rules, proof, facts, [1], 100, bothConditions)).type).toBe("success");
     });
     it("refuses reader 102 with givens [1]", async () => {
-      expect(await decide(rules, proof, facts, [1], 102, bothConditions)).toBe("failure");
+      expect((await decide(rules, proof, facts, [1], 102, bothConditions)).type).toBe("failure");
+    });
+  });
+
+  // fact-read/feeds-of-another-order, every feed of the read. Each excluding
+  // feed is cut at the match its condition is written on (#496), so the feed
+  // that stops at a hidden comment carries the tag it was written beside and
+  // the feed that stops at a removed tag carries the comment, whichever order
+  // the matches appear in. Each of Alice's feeds then has the canonical form
+  // of one of the rule's, so she is served, and Eve is refused by the rule's
+  // user query rather than for want of a rule. Cut at the whole feed built so
+  // far, in written order, the two orders' feeds differed: Alice and Eve were
+  // both refused `no-matching-rule`.
+  describe("feeds-of-another-order, the whole read", () => {
+    const rules = [
+      rule(`
+        (g: Group) {
+            d: Document [
+                d->group: Group = g
+            ]
+            c: Comment [
+                c->doc: Document = d
+                !E {
+                    h: Hidden [
+                        h->comment: Comment = c
+                    ]
+                }
+            ]
+            t: Tag [
+                t->doc: Document = d
+                !E {
+                    x: Removed [
+                        x->tag: Tag = t
+                    ]
+                }
+            ]
+        } => {
+            comment = c
+            tag = t
+        }`,
+        `
+        (g: Group) {
+            m: Member [
+                m->group: Group = g
+                !E {
+                    r: Removal [
+                        r->member: Member = m
+                        !E {
+                            s: Restore [
+                                s->removal: Removal = r
+                            ]
+                        }
+                    ]
+                }
+            ]
+            u: Jinaga.User [
+                u = m->user: Jinaga.User
+            ]
+        } => u`),
+    ];
+    const proof = `
+      (g: Group) {
+          d: Document [
+              d->group: Group = g
+          ]
+          t: Tag [
+              t->doc: Document = d
+              !E {
+                  x: Removed [
+                      x->tag: Tag = t
+                  ]
+              }
+          ]
+          c: Comment [
+              c->doc: Document = d
+              !E {
+                  h: Hidden [
+                      h->comment: Comment = c
+                  ]
+              }
+          ]
+      } => {
+          comment = c
+          tag = t
+      }`;
+    const facts: Fact[] = [
+      [100, "Jinaga.User", []],
+      [101, "Jinaga.User", []],
+      [102, "Jinaga.User", []],
+      [1, "Group", []],
+      [2, "Group", []],
+      [40, "Member", [["group", 1], ["user", 100]]],
+      [41, "Member", [["group", 2], ["user", 101]]],
+      [10, "Document", [["group", 1]]]
+    ];
+    it("decides more than the one feed that keeps both negative conditions", () => {
+      expect(buildFeeds(parse(proof)).length).toBeGreaterThan(1);
+    });
+    it("admits reader 100 with givens [1]", async () => {
+      expect((await decide(rules, proof, facts, [1], 100)).type).toBe("success");
+    });
+    it("refuses reader 102 with givens [1] as principal-excluded", async () => {
+      expect(await decide(rules, proof, facts, [1], 102)).toMatchObject({
+        type: "failure",
+        code: "principal-excluded"
+      });
     });
   });
 
@@ -268,10 +378,107 @@ describe("distribution by canonical forms", () => {
       [17, "Document", [["group", 5], ["archive", 6]]]
     ];
     it("admits reader 100 with givens [4,5]", async () => {
-      expect(await decide(rules, proof, facts, [4,5], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [4,5], 100)).type).toBe("success");
     });
     it("refuses reader 101 with givens [4,5]", async () => {
-      expect(await decide(rules, proof, facts, [4,5], 101)).toBe("failure");
+      expect((await decide(rules, proof, facts, [4,5], 101)).type).toBe("failure");
+    });
+  });
+
+  // fact-read/swapped-rule-givens: the rule shares, with the members of `a`, a
+  // pair of groups `a` and `b` and a document of each that is not deleted. Its
+  // feed that stops at `x`'s deletion and its feed that stops at `y`'s are one
+  // feed with `a` and `b` swapped, so each is a rule feed in its own right. The
+  // reader asks for the deletions of the documents of `g1` paired with `g2`,
+  // `g1` group 1 and `g2` group 2. Under the first rule feed `g1` takes `a`, so
+  // the user query names Alice, a member of group 1; under the second `g1`
+  // takes `b`, so `a` is group 2 and the query names Mallory. Both are served,
+  // and Eve is refused. Before each excluding feed was cut at the match its
+  // condition is written on (#496), Mallory was refused.
+  describe("swapped-rule-givens", () => {
+    const rules = [
+      rule(`
+        (a: Group, b: Group) {
+            p: Pair [
+                p->group: Group = a
+                p->group: Group = b
+            ]
+            x: Document [
+                x->pair: Pair = p
+                x->group: Group = a
+                !E {
+                    dx: Deleted [
+                        dx->document: Document = x
+                    ]
+                }
+            ]
+            y: Document [
+                y->pair: Pair = p
+                y->group: Group = b
+                !E {
+                    dy: Deleted [
+                        dy->document: Document = y
+                    ]
+                }
+            ]
+        } => x`,
+        `
+        (a: Group, b: Group) {
+            m: Member [
+                m->group: Group = a
+                !E {
+                    r: Removal [
+                        r->member: Member = m
+                        !E {
+                            s: Restore [
+                                s->removal: Removal = r
+                            ]
+                        }
+                    ]
+                }
+            ]
+            u: Jinaga.User [
+                u = m->user: Jinaga.User
+            ]
+        } => u`),
+    ];
+    const proof = `
+      (g1: Group, g2: Group) {
+          q: Pair [
+              q->group: Group = g1
+              q->group: Group = g2
+          ]
+          z: Document [
+              z->pair: Pair = q
+              z->group: Group = g1
+          ]
+          d: Deleted [
+              d->document: Document = z
+          ]
+      } => d`;
+    const facts: Fact[] = [
+      [100, "Jinaga.User", []],
+      [101, "Jinaga.User", []],
+      [102, "Jinaga.User", []],
+      [1, "Group", []],
+      [2, "Group", []],
+      [40, "Member", [["group", 1], ["user", 100]]],
+      [41, "Member", [["group", 2], ["user", 101]]],
+      [60, "Pair", [["group", 1], ["group", 2]]],
+      [61, "Document", [["pair", 60], ["group", 1]]],
+      [62, "Deleted", [["document", 61]]]
+    ];
+    it("admits reader 100 with givens [1,2]", async () => {
+      expect((await decide(rules, proof, facts, [1, 2], 100)).type).toBe("success");
+    });
+    it("admits reader 101 with givens [1,2]", async () => {
+      expect((await decide(rules, proof, facts, [1, 2], 101)).type).toBe("success");
+    });
+    it("refuses reader 102 with givens [1,2] as principal-excluded", async () => {
+      expect(await decide(rules, proof, facts, [1, 2], 102)).toMatchObject({
+        type: "failure",
+        code: "principal-excluded"
+      });
     });
   });
 
@@ -339,10 +546,10 @@ describe("distribution by canonical forms", () => {
       [26, "Comment", [["doc", 18], ["group", 4]]]
     ];
     it("refuses reader 100 with givens [5,4,8]", async () => {
-      expect(await decide(rules, proof, facts, [5,4,8], 100)).toBe("failure");
+      expect((await decide(rules, proof, facts, [5,4,8], 100)).type).toBe("failure");
     });
     it("refuses reader 101 with givens [5,4,8]", async () => {
-      expect(await decide(rules, proof, facts, [5,4,8], 101)).toBe("failure");
+      expect((await decide(rules, proof, facts, [5,4,8], 101)).type).toBe("failure");
     });
   });
 
@@ -406,10 +613,10 @@ describe("distribution by canonical forms", () => {
       [26, "Comment", [["doc", 18], ["group", 4]]]
     ];
     it("admits reader 100 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [5,4], 100)).type).toBe("success");
     });
     it("refuses reader 101 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 101)).toBe("failure");
+      expect((await decide(rules, proof, facts, [5,4], 101)).type).toBe("failure");
     });
   });
 
@@ -462,10 +669,10 @@ describe("distribution by canonical forms", () => {
       [17, "Document", [["group", 5], ["archive", 6]]]
     ];
     it("admits reader 100 with givens [4]", async () => {
-      expect(await decide(rules, proof, facts, [4], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [4], 100)).type).toBe("success");
     });
     it("refuses reader 101 with givens [4]", async () => {
-      expect(await decide(rules, proof, facts, [4], 101)).toBe("failure");
+      expect((await decide(rules, proof, facts, [4], 101)).type).toBe("failure");
     });
   });
 
@@ -514,10 +721,10 @@ describe("distribution by canonical forms", () => {
       [17, "Document", [["group", 5], ["archive", 6]]]
     ];
     it("admits reader 100 with givens [4]", async () => {
-      expect(await decide(rules, proof, facts, [4], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [4], 100)).type).toBe("success");
     });
     it("refuses reader 101 with givens [4]", async () => {
-      expect(await decide(rules, proof, facts, [4], 101)).toBe("failure");
+      expect((await decide(rules, proof, facts, [4], 101)).type).toBe("failure");
     });
   });
 
@@ -572,7 +779,7 @@ describe("distribution by canonical forms", () => {
       [17, "Document", [["group", 5], ["archive", 6]]]
     ];
     it("refuses reader 100 with givens [4]", async () => {
-      expect(await decide(rules, proof, facts, [4], 100)).toBe("failure");
+      expect((await decide(rules, proof, facts, [4], 100)).type).toBe("failure");
     });
   });
 
@@ -632,7 +839,7 @@ describe("distribution by canonical forms", () => {
       [10, "Document", [["group", 1]]]
     ];
     it("refuses reader 100 with givens [10]", async () => {
-      expect(await decide(rules, proof, facts, [10], 100)).toBe("failure");
+      expect((await decide(rules, proof, facts, [10], 100)).type).toBe("failure");
     });
   });
 
@@ -688,7 +895,7 @@ describe("distribution by canonical forms", () => {
       [10, "Document", [["group", 1]]]
     ];
     it("refuses reader 100 with givens [1]", async () => {
-      expect(await decide(rules, proof, facts, [1], 100)).toBe("failure");
+      expect((await decide(rules, proof, facts, [1], 100)).type).toBe("failure");
     });
   });
 
@@ -738,13 +945,13 @@ describe("distribution by canonical forms", () => {
       [23, "Document", [["group", 4], ["group", 5]]]
     ];
     it("admits reader 100 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [5,4], 100)).type).toBe("success");
     });
     it("admits reader 101 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 101)).toBe("success");
+      expect((await decide(rules, proof, facts, [5,4], 101)).type).toBe("success");
     });
     it("refuses reader 102 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 102)).toBe("failure");
+      expect((await decide(rules, proof, facts, [5,4], 102)).type).toBe("failure");
     });
   });
 
@@ -804,10 +1011,10 @@ describe("distribution by canonical forms", () => {
       [60, "Pair", [["group", 1], ["group", 2]]]
     ];
     it("admits reader 100 with givens [2,1]", async () => {
-      expect(await decide(rules, proof, facts, [2,1], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [2,1], 100)).type).toBe("success");
     });
     it("refuses reader 102 with givens [2,1]", async () => {
-      expect(await decide(rules, proof, facts, [2,1], 102)).toBe("failure");
+      expect((await decide(rules, proof, facts, [2,1], 102)).type).toBe("failure");
     });
   });
 
@@ -862,10 +1069,10 @@ describe("distribution by canonical forms", () => {
       [17, "Document", [["group", 5], ["archive", 6]]]
     ];
     it("admits reader 100 with givens [4,4]", async () => {
-      expect(await decide(rules, proof, facts, [4,4], 100)).toBe("success");
+      expect((await decide(rules, proof, facts, [4,4], 100)).type).toBe("success");
     });
     it("admits reader 101 with givens [5,4]", async () => {
-      expect(await decide(rules, proof, facts, [5,4], 101)).toBe("success");
+      expect((await decide(rules, proof, facts, [5,4], 101)).type).toBe("success");
     });
   });
 
@@ -897,10 +1104,10 @@ describe("distribution by canonical forms", () => {
       [15, "Document", [["folder", 7], ["group", 4]]]
     ];
     it("admits reader 100, the owner of the group", async () => {
-      expect(await decide(rules, share, facts, [4, 7], 100)).toBe("success");
+      expect((await decide(rules, share, facts, [4, 7], 100)).type).toBe("success");
     });
     it("refuses reader 101, the owner of the folder", async () => {
-      expect(await decide(rules, share, facts, [4, 7], 101)).toBe("failure");
+      expect((await decide(rules, share, facts, [4, 7], 101)).type).toBe("failure");
     });
   });
 });
