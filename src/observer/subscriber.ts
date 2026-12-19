@@ -15,6 +15,8 @@ export class Subscriber {
    * The stream reported an answer the replicator will repeat, so it stopped
    * for good (issue #503). The refresh interval must not reopen it: a
    * connection the replicator refused answers the same way every interval.
+   * A new subscription to the feed does reopen it, because the reader may have
+   * logged in again since.
    */
   private terminal: boolean = false;
 
@@ -41,9 +43,14 @@ export class Subscriber {
     private readonly reportError?: (err: Error) => void
   ) {}
 
+  /**
+   * Count one more holder, and report whether the caller has to `start()` the
+   * stream: it is the first holder, or the stream stopped for good while
+   * earlier holders still held the feed.
+   */
   addRef() {
     this.refCount++;
-    return this.refCount === 1;
+    return this.refCount === 1 || this.terminal;
   }
 
   release() {
@@ -52,6 +59,10 @@ export class Subscriber {
   }
 
   async start(): Promise<void> {
+    // Cleared before the first await, so that a second caller arriving while
+    // this one restarts a stopped stream does not start it again.
+    this.stopStreaming();
+    this.terminal = false;
     this.bookmark = await this.store.loadBookmark(this.feed);
     try {
       await new Promise<void>((resolve, reject) => {

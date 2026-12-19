@@ -1,5 +1,5 @@
-import { FactEnvelope, FactReference, FeedResponse, FeedsResponse, ForbiddenError, MemoryStore, Specification, Trace } from "@src";
-import { Network } from "../../src/managers/NetworkManager";
+import { FactEnvelope, FactReference, FeedResponse, FeedsResponse, ForbiddenError, HttpError, MemoryStore, Specification, Trace } from "@src";
+import { Network, NetworkManager } from "../../src/managers/NetworkManager";
 import { Subscriber } from "../../src/observer/subscriber";
 
 // Issue #503: a 401 or a 403 stops the feed stream, because the replicator will
@@ -77,5 +77,45 @@ describe("Subscriber when a stream stops for good after the first answer (issue 
         expect(jest.getTimerCount()).toBe(0);
 
         subscriber.stop();
+    });
+});
+
+/** Answers every stream with a response, and lets the test fail the latest one. */
+class ExpiringNetwork extends RefusingOnReconnectNetwork {
+    opened = 0;
+    closed = 0;
+    fail: (err: Error) => void = () => { };
+
+    streamFeed(_feed: string, bookmark: string, onResponse: (factReferences: FactReference[], nextBookmark: string) => Promise<void>, onError: (err: Error) => void): () => void {
+        this.opened++;
+        this.fail = onError;
+        void onResponse([], bookmark);
+        return () => { this.closed++; };
+    }
+}
+
+describe("Subscribing again to a feed whose stream stopped (issue #503)", () => {
+    Trace.off();
+
+    const start: FactReference[] = [{ type: "Blog", hash: "blog" }];
+    const specification: Specification = {
+        given: [{ label: { name: "blog", type: "Blog" }, conditions: [] }],
+        matches: [],
+        projection: { type: "composite", components: [] }
+    };
+
+    it("opens a new stream while an earlier subscription still holds the feed", async () => {
+        const network = new ExpiringNetwork();
+        const manager = new NetworkManager(network, new MemoryStore(), async () => { });
+
+        const first = await manager.subscribe(start, specification);
+        network.fail(new HttpError("expired", 401, "expired"));
+        const second = await manager.subscribe(start, specification);
+
+        expect(network.opened).toBe(2);
+
+        manager.unsubscribe(first.feeds);
+        manager.unsubscribe(second.feeds);
+        expect(network.closed).toBe(2);
     });
 });

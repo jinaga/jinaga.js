@@ -717,7 +717,8 @@ The client acts on each of those:
   headers. A second 401, or a reauthentication that declines, reports the
   `HttpError` and stops. **A stream answered 403** reports a `ForbiddenError`
   and stops. Every other status reconnects as before, `404` and `5xx` among
-  them.
+  them. A later `subscribe` to a feed whose stream stopped opens it again, so a
+  reader who logs in again receives it.
 - **A page answered 403**, or 401 after reauthentication, ends that feed's
   fetch as an empty page ends it, with its bookmark unchanged. A reader can
   lose access between the registration and a page, and a reactive feed is
