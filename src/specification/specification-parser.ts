@@ -1,5 +1,5 @@
 import { AuthorizationRuleAny, AuthorizationRuleNone, AuthorizationRules, AuthorizationRuleSpecification } from "../authorization/authorizationRules";
-import { ContentDeclarations, ContentTypeDeclaration } from "../content/contentDeclarations";
+import { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration, MediaTypeDeclaration } from "../content/contentDeclarations";
 import { DistributionRules } from "../distribution/distribution-rules";
 import { computeHash } from "../fact/hash";
 import { PurgeConditions } from "../purge/purgeConditions";
@@ -94,8 +94,8 @@ export class SpecificationParser {
         throw new Invalid("Expected type but found '" + this.previewText() + "'");
     }
 
-    // `continues`, `consume` and `expect` compare a raw prefix, so `consume("mediaType")`
-    // also matches the start of `mediaTypeField`. These three require the keyword to end
+    // `continues`, `consume` and `expect` compare a raw prefix, so `consume("field")`
+    // also matches the start of `fieldmediaType`. These three require the keyword to end
     // where it is written, so a malformed line is refused rather than read as a shorter
     // keyword followed by a value.
     private continuesKeyword(keyword: string): boolean {
@@ -664,29 +664,45 @@ export class SpecificationParser {
             const hashField = this.parseIdentifier();
             this.expectKeyword("maxBytes");
             const maxBytes = this.parseInteger();
-            this.expectKeyword("mediaTypes");
-            // Zero media types is syntactically allowed so that
-            // ContentDeclarations is the one place that refuses it, with an
-            // error that names the type.
-            const mediaTypes: string[] = [];
-            if (this.continues("\"")) {
-                mediaTypes.push(this.parseQuotedString());
-                while (this.consume(",")) {
-                    mediaTypes.push(this.parseQuotedString());
-                }
-            }
-            const mediaTypeField = this.consumeKeyword("mediaType") ?
-                this.parseIdentifier() :
-                undefined;
+            const mediaType = this.parseMediaTypeClause(type);
             this.expect("}");
             declarations.push({
                 type,
-                declaration: mediaTypeField === undefined ?
-                    { hashField, maxBytes, mediaTypes } :
-                    { hashField, maxBytes, mediaTypes, mediaTypeField }
+                declaration: new ContentDeclaration(hashField, maxBytes, mediaType)
             });
         }
 
         return new ContentDeclarations(declarations);
+    }
+
+    /**
+     * The optional `mediaType` clause that closes a content block, in the
+     * three forms that state a media type: a constant, a field, or a field
+     * limited to a list.
+     */
+    private parseMediaTypeClause(type: string): MediaTypeDeclaration | undefined {
+        if (this.continuesKeyword("mediaTypes")) {
+            throw new Invalid(`The content declaration for '${type}' has a 'mediaTypes' line, which no longer exists. State the media type with a 'mediaType' clause instead: 'mediaType "<type>/<subtype>"', 'mediaType field <field>', or 'mediaType field <field> in "<type>/<subtype>", ...'`);
+        }
+        if (!this.consumeKeyword("mediaType")) {
+            return undefined;
+        }
+        if (!this.consumeKeyword("field")) {
+            return { constant: this.parseQuotedString() };
+        }
+        const field = this.parseIdentifier();
+        if (!this.consumeKeyword("in")) {
+            return { field };
+        }
+        // An empty list is syntactically allowed so that ContentDeclarations is
+        // the one place that refuses it, with an error that names the type.
+        const allowed: string[] = [];
+        if (this.continues("\"")) {
+            allowed.push(this.parseQuotedString());
+            while (this.consume(",")) {
+                allowed.push(this.parseQuotedString());
+            }
+        }
+        return { field, allowed };
     }
 }
