@@ -64,11 +64,17 @@ export class JinagaTest {
     // rejection, or a failure Jest attributes to whichever test the microtask
     // lands in. Refuse it here, where the caller can see it. The factory is
     // opt-in as of issue #252, so no caller predating it is affected.
-    if (config.store && config.initialState && config.initialState.length > 0) {
+    //
+    // Only where the supplied store is the one that receives the seed. With
+    // distribution rules the seed goes to the replicator's own `MemoryStore`,
+    // which applies writes synchronously, and the supplied store receives none
+    // of it (issue #230), so there is nothing here for `create` to get wrong.
+    // Resolved before the factory runs, so a refusal builds no store.
+    const replicatorStore = this.createReplicatorStore(config);
+    if (config.store && !replicatorStore && config.initialState && config.initialState.length > 0) {
       throw new Error("JinagaTest.create cannot save initial state into a store from the `store` factory, because it does not await the save. Use JinagaTest.createAsync instead.");
     }
     const store = this.createStore(config);
-    const replicatorStore = this.createReplicatorStore(config);
     // The initial state is saved without awaiting, so it is readable on return
     // only for a store that applies writes synchronously, as `MemoryStore`
     // does. `createAsync` is the entry point for any store that does not.

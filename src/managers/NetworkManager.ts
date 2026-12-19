@@ -120,12 +120,19 @@ export class NetworkNoOp implements Network {
  * of the feed, which is what a caller that is checking authorization alone
  * needs.
  *
- * The cursor into a feed is the number of tuples already delivered, because a
- * `MemoryStore` feed answers the whole feed and defines no bookmark of its own.
- * A successor walk appends, so a fact that arrives extends the tuples rather
- * than reordering them, and a tuple a negative condition withdraws only
- * shortens them: the next page is what the feed selects beyond the cursor, and
- * a cursor past the end is an empty page.
+ * A `MemoryStore` feed answers the whole feed and defines no bookmark of its
+ * own, so this keeps the history a bookmark is a position in: for each feed,
+ * every tuple it has ever selected, in the order it first appeared. A page is
+ * the tuples beyond the reader's position, and a position past the end is an
+ * empty page.
+ *
+ * The history is what makes a position mean the same thing twice. A feed's
+ * current tuples are not an append-only sequence: a successor walk appends, but
+ * a fact that witnesses a negative condition withdraws a tuple, so counting
+ * today's tuples would reuse a position a withdrawal freed and skip the next
+ * tuple to arrive for good. A withdrawn tuple keeps its place here, as it keeps
+ * its place in a replicator's history, and the excluding feed is what carries
+ * the witness that withdraws the reader's own row.
  *
  * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
  * builds, has feeds no rule covers -- the lifted user query's own feeds among
@@ -146,6 +153,12 @@ export class NetworkDistribution implements Network {
 
     /** True while `receive` is waiting on the deliveries it started. */
     private delivering = false;
+
+    /**
+     * Each feed's history, by the feed hash a reader's bookmark is a position
+     * in. `fetchFeed` and `streamFeed` share it, as they share a replicator's.
+     */
+    private readonly histories = new Map<string, FeedHistory>();
 
     constructor(
         private readonly distributionEngine: DistributionEngine,
@@ -205,7 +218,7 @@ export class NetworkDistribution implements Network {
             // No replicator graph to read, so answer as the end of the feed.
             return { references: [], bookmark };
         }
-        const page = await this.pageOfFeed(feedObject, positionOf(bookmark));
+        const page = await this.pageOfFeed(feed, feedObject, positionOf(bookmark));
         return { references: page.references, bookmark: page.bookmark };
     }
 
@@ -247,7 +260,7 @@ export class NetworkDistribution implements Network {
                 await onResponse([], held);
                 return;
             }
-            const page = await this.pageOfFeed(feedObject, position);
+            const page = await this.pageOfFeed(feed, feedObject, position);
             if (stopped) {
                 return;
             }
@@ -326,16 +339,39 @@ export class NetworkDistribution implements Network {
      * replicator's page does, so the reader can load them with their
      * predecessors.
      */
-    private async pageOfFeed(feedObject: FeedObject, position: number): Promise<{ references: FactReference[], bookmark: string, position: number }> {
-        const start = feedObject.feed.given.map(given => feedObject.namedStart[given.label.name]);
-        const { tuples } = await this.store!.feed(feedObject.feed, start, "");
-        if (tuples.length <= position) {
+    private async pageOfFeed(feed: string, feedObject: FeedObject, position: number): Promise<{ references: FactReference[], bookmark: string, position: number }> {
+        const history = await this.historyOfFeed(feed, feedObject);
+        if (history.length <= position) {
             // The reader is at the end of the feed, so the cursor stands.
             return { references: [], bookmark: String(position), position };
         }
         const references = uniqueFactReferences(
-            tuples.slice(position).reduce<FactReference[]>((all, tuple) => all.concat(tuple.facts), []));
-        return { references, bookmark: String(tuples.length), position: tuples.length };
+            history.slice(position).reduce<FactReference[]>((all, facts) => all.concat(facts), []));
+        return { references, bookmark: String(history.length), position: history.length };
+    }
+
+    /**
+     * This feed's history, extended with whatever it selects now that it has
+     * not selected before. Nothing is ever removed, so a position that named a
+     * tuple still names it after a negative condition has withdrawn that tuple
+     * from what the feed selects today.
+     */
+    private async historyOfFeed(feed: string, feedObject: FeedObject): Promise<FactReference[][]> {
+        let history = this.histories.get(feed);
+        if (!history) {
+            history = { keys: new Set<string>(), tuples: [] };
+            this.histories.set(feed, history);
+        }
+        const start = feedObject.feed.given.map(given => feedObject.namedStart[given.label.name]);
+        const { tuples } = await this.store!.feed(feedObject.feed, start, "");
+        for (const tuple of tuples) {
+            const key = tuple.facts.map(fact => `${fact.type}:${fact.hash}`).join("|");
+            if (!history.keys.has(key)) {
+                history.keys.add(key);
+                history.tuples.push(tuple.facts);
+            }
+        }
+        return history.tuples;
     }
 
     async intersectForSubscribe(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]> {
@@ -384,9 +420,18 @@ function isPrincipalExcluded(code: DistributionDenialCode): boolean {
 }
 
 /**
- * The cursor a bookmark names for an in-process feed: the number of tuples
- * already delivered. Anything else -- the empty bookmark a reader starts with,
- * or one another peer wrote -- reads as the start of the feed.
+ * One feed's history: the tuples it has ever selected, in the order they first
+ * appeared, with the keys that say which of them it has already recorded.
+ */
+interface FeedHistory {
+    keys: Set<string>;
+    tuples: FactReference[][];
+}
+
+/**
+ * The cursor a bookmark names for an in-process feed: how far into that feed's
+ * history the reader has read. Anything else -- the empty bookmark a reader
+ * starts with, or one another peer wrote -- reads as the start of the feed.
  */
 function positionOf(bookmark: string): number {
     const position = Number(bookmark);

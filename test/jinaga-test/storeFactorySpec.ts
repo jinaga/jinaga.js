@@ -192,6 +192,33 @@ describe("JinagaTest store factory", () => {
         })).toThrow(/createAsync/);
     });
 
+    it("should accept initial state through create when distribution gives the seed a store of its own", async () => {
+        const { company, office, reopenedOffice, initialState } = buildInitialState();
+        const stores: MemoryStore[] = [];
+
+        // With distribution rules the seed goes to the replicator's own
+        // `MemoryStore`, not to this one, so `create` has no save of its own to
+        // await and the refusal above does not apply (issue #230).
+        const j = JinagaTest.create({
+            model,
+            initialState,
+            distribution: d => d.share(openOffices).withEveryone(),
+            store: () => {
+                const store = new MemoryStore();
+                stores.push(store);
+                return store;
+            }
+        });
+
+        expect(stores).toHaveLength(1);
+        // The client's own store starts empty: the rows arrive through the feed.
+        const seededCompany = { type: Company.Type, hash: Jinaga.hash(company) };
+        expect(await stores[0].whichExist([seededCompany])).toEqual([]);
+        const result = await j.query(openOffices, company);
+        expect(result.map(o => o.identifier).sort()).toEqual(
+            [office, reopenedOffice].map(o => o.identifier).sort());
+    });
+
     it("should still honour the factory in create when there is no initial state", () => {
         const stores: MemoryStore[] = [];
         const j = JinagaTest.create({
