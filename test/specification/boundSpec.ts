@@ -1,4 +1,4 @@
-import { Specification, SpecificationParser, boundErrors, detectDisconnectedSpecification, detectMisplacedGrants, givenNameErrors, validateSpecification, wellFormedErrors } from "@src";
+import { Specification, SpecificationParser, boundErrors, detectDisconnectedSpecification, detectMisplacedGrants, givenNameErrors, rootedErrors, validateSpecification, wellFormedErrors } from "@src";
 
 // Issue #502: jinaga-spec states the check a content read's proof must pass
 // before it is evaluated (RR-1, `Proof.bound`), and this library held the
@@ -80,6 +80,35 @@ const unrootedInsideNegation: Specification = {
     projection: { type: "fact", label: "document" }
 };
 
+/**
+ * jinaga-spec's vector `context-chain/path-after-existential`, which records
+ * this specification as rooted: `message` has a path condition, written after
+ * a negative existential one. The parser refuses the text, so the
+ * specification is built by hand.
+ */
+const pathAfterExistential: Specification = {
+    given: [
+        { label: { name: "user", type: "Jinaga.User" }, conditions: [] },
+        { label: { name: "topic", type: "Blog.Topic" }, conditions: [] }
+    ],
+    matches: [{
+        unknown: { name: "message", type: "Blog.Message" },
+        conditions: [
+            {
+                type: "existential", exists: false, matches: [{
+                    unknown: { name: "read", type: "Blog.Read" },
+                    conditions: [
+                        { type: "path", rolesLeft: [{ name: "user", predecessorType: "Jinaga.User" }], labelRight: "user", rolesRight: [] },
+                        { type: "path", rolesLeft: [{ name: "message", predecessorType: "Blog.Message" }], labelRight: "message", rolesRight: [] }
+                    ]
+                }]
+            },
+            { type: "path", rolesLeft: [{ name: "topic", predecessorType: "Blog.Topic" }], labelRight: "topic", rolesRight: [] }
+        ]
+    }],
+    projection: { type: "fact", label: "message" }
+};
+
 describe("a bound proof", () => {
     it("reports nothing when every given is bound and the specification is bindable", () => {
         expect(boundErrors(parse(documentsOfAGroup), 1)).toEqual([]);
@@ -136,9 +165,35 @@ describe("a bound proof", () => {
     });
 
     it("reports a match reached only through a negative existential condition", () => {
+        expect(rootedErrors(unrootedInsideNegation).length).toBeGreaterThan(0);
         expect(validateSpecification(unrootedInsideNegation).length).toBeGreaterThan(0);
         expect(boundErrors(unrootedInsideNegation, 1)).toEqual(
             expect.arrayContaining([expect.stringMatching(/The match for 'hidden' has no path condition/)]));
+    });
+
+    it("binds a proof whose match has its path condition after an existential one", () => {
+        // jinaga-spec's vector `context-chain/path-after-existential` records
+        // this specification as rooted, so RR-1 calls such a read bound.
+        // `validateSpecification` refuses it, and is right to at an authoring
+        // boundary; `boundErrors` must not.
+        expect(rootedErrors(pathAfterExistential)).toEqual([]);
+        expect(validateSpecification(pathAfterExistential).length).toBeGreaterThan(0);
+        expect(boundErrors(pathAfterExistential, 2)).toEqual([]);
+    });
+
+    it("reports every clause that can be decided on its own", () => {
+        const specification = parse(documentsOfAGroup);
+        const namedTwice: Specification = {
+            ...specification,
+            given: [specification.given[0], specification.given[0]]
+        };
+
+        // The given count and the duplicate name are independent of each
+        // other, so one call reports both.
+        const errors = boundErrors(namedTwice, 1);
+
+        expect(errors).toEqual(expect.arrayContaining(givenNameErrors(namedTwice)));
+        expect(errors).toEqual(expect.arrayContaining([expect.stringMatching(/supplies 1 fact for 2 givens/)]));
     });
 
     it("reports a specification one of whose own feeds the feed endpoint would refuse", () => {

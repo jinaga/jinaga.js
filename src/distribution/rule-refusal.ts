@@ -1,7 +1,7 @@
 import { detectMisplacedGrants, MisplacedGrantError } from "../specification/grant-refusal";
 import { Invalid } from "../specification/invalid";
-import { Specification } from "../specification/specification";
-import { validateSpecification, wellFormedErrors } from "../specification/specification-validation";
+import { Match, Specification } from "../specification/specification";
+import { rootedErrors, wellFormedErrors } from "../specification/specification-validation";
 import { DisconnectedSpecificationError, detectDisconnectedDescendants } from "../specification/UnionFind";
 
 /**
@@ -57,8 +57,12 @@ export function refusalOfError(error: unknown): RuleRefusal | null {
  *    its projection, names a label out of scope, declares one already in
  *    scope, or declares one reserved for the split (`isWellFormedDeep`).
  * 2. `notRooted` -- some match of the share specification, at any depth, has
- *    no path condition (`isRootedDeep`). A match reached only through an
- *    existential condition counts.
+ *    no path condition (`isRootedDeep`, {@link rootedErrors}). A match reached
+ *    only through an existential condition counts. `validateSpecification`
+ *    asks more of a read, that the path condition be written first, and a
+ *    rule is not held to it: where the path condition is written is a writing
+ *    difference, and a reader is matched to a rule by canonical form, which
+ *    forgets it.
  * 3. `userNotBound` -- the rule has a user query that cannot be run
  *    (`Rule.userBound`): it is not well formed, not rooted, or not connected
  *    as written. Such a query names nobody, so the rule would share with
@@ -85,7 +89,7 @@ export function refuseRule(share: Specification, user: Specification | null): vo
         throw new RuleRefusedError("notWellFormed",
             `The specification of a distribution rule is not valid. ${notWellFormed.join(" ")}`);
     }
-    const notRooted = validateSpecification(share);
+    const notRooted = notRootedErrors(share);
     if (notRooted.length > 0) {
         throw new RuleRefusedError("notRooted",
             `The specification of a distribution rule is not valid. ${notRooted.join(" ")}`);
@@ -102,6 +106,25 @@ export function refuseRule(share: Specification, user: Specification | null): vo
 }
 
 /**
+ * Every match with no path condition, at any depth (`isRootedDeep`), of the
+ * specification and of the conditions on its givens.
+ *
+ * jinaga-spec's `Specification` cannot express a condition on a given, so
+ * `isRootedDeep` says nothing about one. Its matches are cut into feeds like
+ * any other, from a gate bound to that given, so an unrooted one among them
+ * names no candidates there either.
+ */
+function notRootedErrors(specification: Specification): string[] {
+    const matchesOnly = (matches: Match[]): Specification =>
+        ({ given: [], matches, projection: { type: "composite", components: [] } });
+    return [
+        ...rootedErrors(specification),
+        ...specification.given.flatMap(given => given.conditions.flatMap(
+            condition => rootedErrors(matchesOnly(condition.matches))))
+    ];
+}
+
+/**
  * Why the rule's user query cannot be run (jinaga-spec's `Rule.userBound`), or
  * null when it can.
  *
@@ -111,7 +134,7 @@ export function refuseRule(share: Specification, user: Specification | null): vo
  * that clause is not checked here.
  */
 function userNotBoundReason(user: Specification): string | null {
-    const errors = wellFormedErrors(user).concat(validateSpecification(user));
+    const errors = wellFormedErrors(user).concat(notRootedErrors(user));
     if (errors.length > 0) {
         return errors.join(" ");
     }
