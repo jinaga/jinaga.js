@@ -66,6 +66,7 @@ export { PurgeConditions } from './purge/purgeConditions';
 export { validatePurgeSpecification } from './purge/validate';
 export { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration, MediaTypeDeclaration } from './content/contentDeclarations';
 export { RuleSet } from './rules/RuleSet';
+export { boundErrors } from './specification/bound';
 export { Declaration } from './specification/declaration';
 export { describeDeclaration, describeSpecification } from './specification/description';
 export { buildFeeds } from './specification/feed-builder';

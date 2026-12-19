@@ -46,6 +46,13 @@ export function matchStructureError(match: Match): string | null {
  * not every question: `detectDisconnectedSpecification` covers connectedness,
  * which no single match can decide.
  *
+ * This is jinaga-spec's `isRootedDeep` (`JinagaSpec/Feeds.lean`), a clause of
+ * `Proof.bound` and of a rule's check at policy load, and `boundErrors` calls
+ * it as that clause. It covers more than the Lean definition does: Lean's
+ * `Specification` has no conditions on its givens, and this reports an
+ * unrooted match inside one. It also asks a match to *begin* with a path
+ * condition, where `isRootedDeep` asks only that it have one.
+ *
  * @param specification The specification to validate.
  * @returns One message per unrooted match, or an empty array if every match is rooted.
  */
