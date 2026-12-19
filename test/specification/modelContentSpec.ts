@@ -134,6 +134,31 @@ function contentIsConstrainedToTheStringFieldsOfTheFact() {
             })
         )
     );
+
+    // The two arms of MediaTypeOptions are mutually exclusive, mirroring
+    // MediaTypeDeclaration. Without the exclusion each literal below
+    // type-checked, because every property it names belongs to one arm or the
+    // other, and mediaTypeDeclarationOf then took the constant and discarded
+    // the rest.
+    buildModel(b => b
+        .type(Document, f => f
+            .content("contentHash", {
+                maxBytes,
+                // @ts-expect-error a constant media type names no field
+                mediaType: { constant: "application/pdf", field: "mediaType" }
+            })
+        )
+    );
+
+    buildModel(b => b
+        .type(Document, f => f
+            .content("contentHash", {
+                maxBytes,
+                // @ts-expect-error a constant media type has no list to be limited to
+                mediaType: { constant: "application/pdf", allowed: [ "image/png", "image/jpeg" ] }
+            })
+        )
+    );
 }
 
 describe("content declarations in a model", () => {

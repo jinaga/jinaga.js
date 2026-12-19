@@ -12,12 +12,20 @@ import { FactRecord } from "../storage";
  * - `{ field, allowed }`, so the fact carries it and only the listed values
  *   are admitted.
  *
+ * The two arms are mutually exclusive, so a constant cannot be written
+ * alongside a field or a list. Without that, an object literal could name both
+ * and the constant would silently win, which is a spelling with no unambiguous
+ * meaning.
+ *
  * An `allowed` list of one entry says nothing the field does not already fix,
  * so {@link ContentDeclarations} refuses it and names the constant form.
+ * `allowed` is a set written as a list, so the order of its entries carries no
+ * meaning: {@link ContentDeclaration.admits} tests membership, and two
+ * declarations that list one set in different orders are the same declaration.
  */
 export type MediaTypeDeclaration =
-    { constant: string } |
-    { field: string, allowed?: string[] };
+    { constant: string, field?: never, allowed?: never } |
+    { field: string, allowed?: string[], constant?: never };
 
 /**
  * The media type of an object whose declaration names none. A replica serves
@@ -62,7 +70,7 @@ export class ContentDeclaration {
         if (mediaType === undefined) {
             return genericMediaType;
         }
-        if ("constant" in mediaType) {
+        if (mediaType.constant !== undefined) {
             return mediaType.constant;
         }
         const value = fact.fields[mediaType.field];
@@ -78,7 +86,7 @@ export class ContentDeclaration {
      */
     admits(fact: FactRecord): boolean {
         const mediaType = this.mediaType;
-        if (mediaType === undefined || "constant" in mediaType) {
+        if (mediaType === undefined || mediaType.constant !== undefined) {
             return true;
         }
         const value = fact.fields[mediaType.field];
@@ -115,7 +123,7 @@ function validate(type: string, declaration: ContentDeclaration) {
     if (mediaType === undefined) {
         return;
     }
-    if ("constant" in mediaType) {
+    if (mediaType.constant !== undefined) {
         validateMediaType(type, mediaType.constant);
         return;
     }
@@ -141,17 +149,23 @@ function sameMediaType(a: MediaTypeDeclaration | undefined, b: MediaTypeDeclarat
     if (a === undefined || b === undefined) {
         return a === b;
     }
-    if ("constant" in a || "constant" in b) {
-        return "constant" in a && "constant" in b && a.constant === b.constant;
+    if (a.constant !== undefined || b.constant !== undefined) {
+        return a.constant === b.constant;
     }
     if (a.field !== b.field) {
         return false;
     }
-    if (a.allowed === undefined || b.allowed === undefined) {
-        return a.allowed === b.allowed;
+    const allowedOfA = a.allowed;
+    const allowedOfB = b.allowed;
+    if (allowedOfA === undefined || allowedOfB === undefined) {
+        return allowedOfA === allowedOfB;
     }
-    return a.allowed.length === b.allowed.length &&
-        a.allowed.every((mediaType, index) => mediaType === b.allowed![index]);
+    // `allowed` is a set written as a list. `admits` tests membership and the
+    // constructor refuses a duplicate, so the order two policies wrote the set
+    // in carries no meaning, and comparing positions would refuse a merge of
+    // two policies that admit and serve exactly the same facts.
+    return allowedOfA.length === allowedOfB.length &&
+        allowedOfA.every(mediaType => allowedOfB.includes(mediaType));
 }
 
 function sameDeclaration(a: ContentDeclaration, b: ContentDeclaration): boolean {
@@ -164,7 +178,7 @@ function describeMediaType(mediaType: MediaTypeDeclaration | undefined): string 
     if (mediaType === undefined) {
         return "";
     }
-    if ("constant" in mediaType) {
+    if (mediaType.constant !== undefined) {
         return `        mediaType ${JSON.stringify(mediaType.constant)}\n`;
     }
     const allowed = mediaType.allowed === undefined ?
