@@ -1,4 +1,4 @@
-import { buildModel, ContentDeclarations, RuleSet, User } from "@src";
+import { buildModel, ContentDeclaration, ContentDeclarations, RuleSet, User } from "@src";
 
 class Folder {
     static Type = "Folder" as const;
@@ -32,7 +32,7 @@ class Note {
 }
 
 const maxBytes = 10 * 1024 * 1024;
-const mediaTypes = [ "image/png", "image/jpeg" ];
+const allowed = [ "image/png", "image/jpeg" ];
 
 const model = buildModel(b => b
     .type(User)
@@ -43,8 +43,7 @@ const model = buildModel(b => b
         .predecessor("folder", Folder)
         .content("contentHash", {
             maxBytes,
-            mediaTypes,
-            mediaTypeField: "mediaType"
+            mediaType: { field: "mediaType", allowed }
         })
     )
     .type(Note, f => f
@@ -70,8 +69,7 @@ const documentContentSection =
     Document {
         hash contentHash
         maxBytes 10485760
-        mediaTypes "image/png", "image/jpeg"
-        mediaType mediaType
+        mediaType field mediaType in "image/png", "image/jpeg"
     }
 }
 `;
@@ -91,7 +89,7 @@ function contentIsConstrainedToTheStringFieldsOfTheFact() {
         .type(Document, f => f
             .predecessor("folder", Folder)
             // @ts-expect-error a predecessor does not hold a content hash
-            .content("folder", { maxBytes, mediaTypes })
+            .content("folder", { maxBytes })
         )
     );
 
@@ -103,7 +101,7 @@ function contentIsConstrainedToTheStringFieldsOfTheFact() {
         .type(Document, f => f
             .predecessor("folder", Folder)
             // @ts-expect-error the fact has no such field
-            .content("noSuchField", { maxBytes, mediaTypes })
+            .content("noSuchField", { maxBytes })
         )
     );
 
@@ -116,9 +114,8 @@ function contentIsConstrainedToTheStringFieldsOfTheFact() {
             .predecessor("folder", Folder)
             .content("contentHash", {
                 maxBytes,
-                mediaTypes,
                 // @ts-expect-error the fact has no such field
-                mediaTypeField: "noSuchField"
+                mediaType: { field: "noSuchField" }
             })
         )
     );
@@ -132,9 +129,8 @@ function contentIsConstrainedToTheStringFieldsOfTheFact() {
             .predecessor("folder", Folder)
             .content("contentHash", {
                 maxBytes,
-                mediaTypes,
                 // @ts-expect-error a predecessor does not carry a media type
-                mediaTypeField: "folder"
+                mediaType: { field: "folder" }
             })
         )
     );
@@ -145,8 +141,7 @@ describe("content declarations in a model", () => {
         expect(model.contentDeclarations.get("Document")).toEqual({
             hashField: "contentHash",
             maxBytes: 10485760,
-            mediaTypes: [ "image/png", "image/jpeg" ],
-            mediaTypeField: "mediaType"
+            mediaType: { field: "mediaType", allowed: [ "image/png", "image/jpeg" ] }
         });
     });
 
@@ -156,6 +151,37 @@ describe("content declarations in a model", () => {
         expect(model.contentDeclarations.get("NoSuchType")).toBeUndefined();
     });
 
+    it("should declare a constant media type", () => {
+        const constantModel = buildModel(b => b
+            .type(Document, f => f
+                .content("contentHash", { maxBytes, mediaType: { constant: "application/pdf" } })
+            )
+        );
+
+        expect(constantModel.contentDeclarations.get("Document")).toEqual({
+            hashField: "contentHash",
+            maxBytes: 10485760,
+            mediaType: { constant: "application/pdf" }
+        });
+    });
+
+    it("should declare an unconstrained media type by leaving the clause off", () => {
+        const unconstrainedModel = buildModel(b => b
+            .type(Document, f => f
+                .content("contentHash", { maxBytes })
+            )
+        );
+
+        const declaration = unconstrainedModel.contentDeclarations.get("Document");
+        expect(declaration?.mediaType).toBeUndefined();
+        expect(declaration?.mediaTypeOf({
+            type: "Document",
+            hash: "",
+            predecessors: {},
+            fields: { contentHash: "abc", mediaType: "image/png" }
+        })).toEqual("application/octet-stream");
+    });
+
     it("should accept a declaration that precedes the predecessors", () => {
         const earlyModel = buildModel(b => b
             .type(User)
@@ -163,15 +189,14 @@ describe("content declarations in a model", () => {
                 .predecessor("owner", User)
             )
             .type(Document, f => f
-                .content("contentHash", { maxBytes, mediaTypes })
+                .content("contentHash", { maxBytes })
                 .predecessor("folder", Folder)
             )
         );
 
         expect(earlyModel.contentDeclarations.get("Document")).toEqual({
             hashField: "contentHash",
-            maxBytes: 10485760,
-            mediaTypes: [ "image/png", "image/jpeg" ]
+            maxBytes: 10485760
         });
     });
 
@@ -196,28 +221,45 @@ describe("content declarations in a model", () => {
         // copied, so this fails if the builder stops reaching the constructor
         // or if the constructor's rule changes.
         const fromTheConstructor = messageOf(() => new ContentDeclarations([
-            { type: "Document", declaration: { hashField: "contentHash", maxBytes, mediaTypes } },
-            { type: "Document", declaration: { hashField: "contentHash", maxBytes, mediaTypes } }
+            { type: "Document", declaration: new ContentDeclaration("contentHash", maxBytes) },
+            { type: "Document", declaration: new ContentDeclaration("contentHash", maxBytes) }
         ]));
 
         expect(fromTheConstructor).not.toBeUndefined();
         expect(messageOf(() => buildModel(b => b
             .type(Document, f => f
-                .content("contentHash", { maxBytes, mediaTypes })
-                .content("contentHash", { maxBytes, mediaTypes })
+                .content("contentHash", { maxBytes })
+                .content("contentHash", { maxBytes })
             )
         ))).toEqual(fromTheConstructor);
     });
 
     it("should refuse a maxBytes below one with the error ContentDeclarations raises", () => {
         const fromTheConstructor = messageOf(() => new ContentDeclarations([
-            { type: "Document", declaration: { hashField: "contentHash", maxBytes: 0, mediaTypes } }
+            { type: "Document", declaration: new ContentDeclaration("contentHash", 0) }
         ]));
 
         expect(fromTheConstructor).not.toBeUndefined();
         expect(messageOf(() => buildModel(b => b
             .type(Document, f => f
-                .content("contentHash", { maxBytes: 0, mediaTypes })
+                .content("contentHash", { maxBytes: 0 })
+            )
+        ))).toEqual(fromTheConstructor);
+    });
+
+    it("should refuse a one-entry allowed list with the error ContentDeclarations raises", () => {
+        const fromTheConstructor = messageOf(() => new ContentDeclarations([
+            { type: "Document", declaration: new ContentDeclaration("contentHash", maxBytes,
+                { field: "mediaType", allowed: [ "image/png" ] }) }
+        ]));
+
+        expect(fromTheConstructor).not.toBeUndefined();
+        expect(messageOf(() => buildModel(b => b
+            .type(Document, f => f
+                .content("contentHash", {
+                    maxBytes,
+                    mediaType: { field: "mediaType", allowed: [ "image/png" ] }
+                })
             )
         ))).toEqual(fromTheConstructor);
     });

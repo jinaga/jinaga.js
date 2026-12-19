@@ -1,4 +1,4 @@
-import { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration } from "../content/contentDeclarations";
+import { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration, MediaTypeDeclaration } from "../content/contentDeclarations";
 import { hashSymbol } from "../fact/hydrate";
 import { describeSpecification } from "./description";
 import { CompositeProjection, Condition, ExistentialCondition, FactProjection, FieldProjection, HashProjection, Match, NamedComponentProjection, PathCondition, Projection, Role, Specification } from "./specification";
@@ -45,10 +45,33 @@ type OptionalStringFieldOf<T, R extends keyof T> =
 export interface ContentOptions<T> {
     /** The largest object this fact type admits, in bytes. At least 1. */
     maxBytes: number;
-    /** The media types this fact type admits. At least one. */
-    mediaTypes: readonly string[];
-    /** The field of the fact that carries the object's media type. */
-    mediaTypeField?: OptionalStringFieldOf<T, keyof T>;
+    /**
+     * How the object's media type is determined. Leave it off to declare that
+     * the media type is unconstrained, so that objects of this type are served
+     * as `application/octet-stream`.
+     */
+    mediaType?: MediaTypeOptions<T>;
+}
+
+/**
+ * The media type of a content-bearing fact type, as given to
+ * {@link ContentOptions.mediaType}: a constant that every object of the type
+ * has, or a field of the fact, optionally limited to a list.
+ */
+export type MediaTypeOptions<T> =
+    { constant: string } |
+    { field: OptionalStringFieldOf<T, keyof T>, allowed?: readonly string[] };
+
+function mediaTypeDeclarationOf<T>(options: MediaTypeOptions<T> | undefined): MediaTypeDeclaration | undefined {
+    if (options === undefined) {
+        return undefined;
+    }
+    if ("constant" in options) {
+        return { constant: options.constant };
+    }
+    return options.allowed === undefined ?
+        { field: options.field } :
+        { field: options.field, allowed: [ ...options.allowed ] };
 }
 
 class FactOptions<T, TRoles extends keyof T> {
@@ -73,18 +96,11 @@ class FactOptions<T, TRoles extends keyof T> {
      * anywhere in the chain.
      */
     content<U extends StringFieldOf<T, keyof T>>(field: U, options: ContentOptions<T>): FactOptions<T, TRoles> {
-        const declaration: ContentDeclaration = options.mediaTypeField === undefined ?
-            {
-                hashField: field,
-                maxBytes: options.maxBytes,
-                mediaTypes: [ ...options.mediaTypes ]
-            } :
-            {
-                hashField: field,
-                maxBytes: options.maxBytes,
-                mediaTypes: [ ...options.mediaTypes ],
-                mediaTypeField: options.mediaTypeField
-            };
+        const declaration = new ContentDeclaration(
+            field,
+            options.maxBytes,
+            mediaTypeDeclarationOf(options.mediaType)
+        );
         // ContentDeclarations states every rule that makes a declaration valid,
         // including that one type declares content at most once. The builder
         // reaches those rules through its constructor rather than repeating

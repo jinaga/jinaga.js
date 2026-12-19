@@ -64,7 +64,7 @@ export { ObservableCollection } from './observer/observer';
 export { Subscriber } from './observer/subscriber';
 export { PurgeConditions } from './purge/purgeConditions';
 export { validatePurgeSpecification } from './purge/validate';
-export { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration } from './content/contentDeclarations';
+export { ContentDeclaration, ContentDeclarations, ContentTypeDeclaration, MediaTypeDeclaration } from './content/contentDeclarations';
 export { RuleSet } from './rules/RuleSet';
 export { Declaration } from './specification/declaration';
 export { describeDeclaration, describeSpecification } from './specification/description';
@@ -74,7 +74,7 @@ export { detectMisplacedGrants, MisplacedGrantError } from "./specification/gran
 export { ExactInverses, exactInverses, pinLabel, reorderInverse } from "./specification/inverse-candidates";
 export { clearInverseCache, DEFAULT_INVERSE_CACHE_CAPACITY, inverseCacheStatistics, InverseCacheStatistics, invertSpecification, setInverseCacheCapacity, SpecificationInverse } from "./specification/inverse";
 export { alphaTransform, DISTRIBUTION_USER_LABEL, intersectSpecificationWithDistributionRule, specificationHasIntersection } from "./specification/specification-intersection";
-export { buildModel, ContentOptions, FactRepository, LabelOf, Model, ModelBuilder, ProjectionOf, SpecificationOf } from './specification/model';
+export { buildModel, ContentOptions, FactRepository, LabelOf, MediaTypeOptions, Model, ModelBuilder, ProjectionOf, SpecificationOf } from './specification/model';
 export { SpecificationRow } from './specification/row';
 export { EdgeDescription, emptySkeleton, FactDescription, InputDescription, NotExistsConditionDescription, OutputDescription, Skeleton, skeletonOfSpecification } from './specification/skeleton';
 export { ComponentProjection, CompositeProjection, Condition, emptySpecification, ExistentialCondition, FactProjection, FieldProjection, getAllFactTypes, getAllRoles, HashProjection, isExistentialCondition, isPathCondition, Label, Match, matchIsDeterministic, NamedComponentProjection, PathCondition, Projection, reduceSpecification, Role, SingularProjection, Specification, SpecificationGiven, specificationIsDeterministic, specificationIsIdentity, specificationIsNotDeterministic, SpecificationProjection, splitBeforeFirstSuccessor, TimeProjection, WellFormedSpecification } from './specification/specification';

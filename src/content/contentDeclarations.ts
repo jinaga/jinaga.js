@@ -1,15 +1,92 @@
 import { Invalid } from "../specification/invalid";
+import { FactRecord } from "../storage";
+
+/**
+ * How a content-bearing fact type states the media type of the object it
+ * carries. The media type varies in exactly four ways, and each one has one
+ * spelling:
+ *
+ * - the declaration has no `mediaType`, so the object is generic;
+ * - `{ constant }`, so every object of this type has that media type;
+ * - `{ field }`, so the fact carries it and any well-formed value is admitted;
+ * - `{ field, allowed }`, so the fact carries it and only the listed values
+ *   are admitted.
+ *
+ * An `allowed` list of one entry says nothing the field does not already fix,
+ * so {@link ContentDeclarations} refuses it and names the constant form.
+ */
+export type MediaTypeDeclaration =
+    { constant: string } |
+    { field: string, allowed?: string[] };
+
+/**
+ * The media type of an object whose declaration names none. A replica serves
+ * such an object without claiming to know what is in it.
+ */
+const genericMediaType = "application/octet-stream";
+
+// A media type is `type/subtype`. Both halves start with an alphanumeric and
+// continue with the restricted token characters RFC 2045 allows, so
+// `image/jpeg`, `image/svg+xml` and `application/vnd.api+json` are accepted
+// while `jpeg`, `image/` and anything carrying a parameter are not.
+const mediaTypePattern = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
 
 /**
  * What a replica needs to know about a content-bearing fact type: which field
- * carries the content hash, how large an object may be, which media types it
- * may have, and optionally which field carries the media type.
+ * carries the content hash, how large an object may be, and how the object's
+ * media type is determined.
+ *
+ * The two derivations every consumer needs are stated here, so that neither a
+ * replicator nor another language's port re-reads the rules out of the
+ * grammar: {@link mediaTypeOf} gives the media type an object is served with,
+ * and {@link admits} says whether a fact may carry an object at all.
  */
-export interface ContentDeclaration {
-    hashField: string;
-    maxBytes: number;
-    mediaTypes: string[];
-    mediaTypeField?: string;
+export class ContentDeclaration {
+    constructor(
+        public readonly hashField: string,
+        public readonly maxBytes: number,
+        public readonly mediaType?: MediaTypeDeclaration
+    ) { }
+
+    /**
+     * The media type the object this fact names is served with.
+     *
+     * A declaration that names no media type, or one whose field the fact
+     * fills with something that is not a well-formed `type/subtype`, yields
+     * the generic type. The second case is a fact that {@link admits} refuses,
+     * which a replica declines to serve, so no malformed value ever reaches a
+     * `Content-Type` header.
+     */
+    mediaTypeOf(fact: FactRecord): string {
+        const mediaType = this.mediaType;
+        if (mediaType === undefined) {
+            return genericMediaType;
+        }
+        if ("constant" in mediaType) {
+            return mediaType.constant;
+        }
+        const value = fact.fields[mediaType.field];
+        return isWellFormed(value) ? value : genericMediaType;
+    }
+
+    /**
+     * Whether this fact may carry an object.
+     *
+     * This is false exactly when the declaration names a field and the fact's
+     * value for it is missing, is not a string, is not a well-formed
+     * `type/subtype`, or is outside the declaration's `allowed` list.
+     */
+    admits(fact: FactRecord): boolean {
+        const mediaType = this.mediaType;
+        if (mediaType === undefined || "constant" in mediaType) {
+            return true;
+        }
+        const value = fact.fields[mediaType.field];
+        if (!isWellFormed(value)) {
+            return false;
+        }
+        return mediaType.allowed === undefined || mediaType.allowed.includes(value);
+    }
 }
 
 /**
@@ -20,32 +97,80 @@ export interface ContentTypeDeclaration {
     declaration: ContentDeclaration;
 }
 
-// A media type is `type/subtype`. Both halves start with an alphanumeric and
-// continue with the restricted token characters RFC 2045 allows, so
-// `image/jpeg`, `image/svg+xml` and `application/vnd.api+json` are accepted
-// while `jpeg`, `image/` and anything carrying a parameter are not.
-const mediaTypePattern = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
+function isWellFormed(value: unknown): value is string {
+    return typeof value === "string" && mediaTypePattern.test(value);
+}
+
+function validateMediaType(type: string, mediaType: string) {
+    if (!mediaTypePattern.test(mediaType)) {
+        throw new Invalid(`The content declaration for '${type}' has the media type '${mediaType}', which is not of the form type/subtype`);
+    }
+}
 
 function validate(type: string, declaration: ContentDeclaration) {
     if (!Number.isInteger(declaration.maxBytes) || declaration.maxBytes < 1) {
         throw new Invalid(`The content declaration for '${type}' must have a maxBytes of at least 1, but it has ${declaration.maxBytes}`);
     }
-    if (declaration.mediaTypes.length === 0) {
-        throw new Invalid(`The content declaration for '${type}' must have at least one media type`);
+    const mediaType = declaration.mediaType;
+    if (mediaType === undefined) {
+        return;
     }
-    for (const mediaType of declaration.mediaTypes) {
-        if (!mediaTypePattern.test(mediaType)) {
-            throw new Invalid(`The content declaration for '${type}' has the media type '${mediaType}', which is not of the form type/subtype`);
+    if ("constant" in mediaType) {
+        validateMediaType(type, mediaType.constant);
+        return;
+    }
+    const allowed = mediaType.allowed;
+    if (allowed === undefined) {
+        return;
+    }
+    if (allowed.length === 0) {
+        throw new Invalid(`The content declaration for '${type}' lists no media type after 'in'. Leave the 'in' clause off to admit any well-formed media type in the field '${mediaType.field}'`);
+    }
+    if (allowed.length === 1) {
+        throw new Invalid(`The content declaration for '${type}' lists one media type after 'in', so the field '${mediaType.field}' could only ever hold '${allowed[0]}'. Write the constant form, mediaType "${allowed[0]}", instead`);
+    }
+    allowed.forEach((mediaTypeEntry, index) => {
+        if (allowed.indexOf(mediaTypeEntry) !== index) {
+            throw new Invalid(`The content declaration for '${type}' lists the media type '${mediaTypeEntry}' more than once`);
         }
+        validateMediaType(type, mediaTypeEntry);
+    });
+}
+
+function sameMediaType(a: MediaTypeDeclaration | undefined, b: MediaTypeDeclaration | undefined): boolean {
+    if (a === undefined || b === undefined) {
+        return a === b;
     }
+    if ("constant" in a || "constant" in b) {
+        return "constant" in a && "constant" in b && a.constant === b.constant;
+    }
+    if (a.field !== b.field) {
+        return false;
+    }
+    if (a.allowed === undefined || b.allowed === undefined) {
+        return a.allowed === b.allowed;
+    }
+    return a.allowed.length === b.allowed.length &&
+        a.allowed.every((mediaType, index) => mediaType === b.allowed![index]);
 }
 
 function sameDeclaration(a: ContentDeclaration, b: ContentDeclaration): boolean {
     return a.hashField === b.hashField &&
         a.maxBytes === b.maxBytes &&
-        a.mediaTypeField === b.mediaTypeField &&
-        a.mediaTypes.length === b.mediaTypes.length &&
-        a.mediaTypes.every((mediaType, index) => mediaType === b.mediaTypes[index]);
+        sameMediaType(a.mediaType, b.mediaType);
+}
+
+function describeMediaType(mediaType: MediaTypeDeclaration | undefined): string {
+    if (mediaType === undefined) {
+        return "";
+    }
+    if ("constant" in mediaType) {
+        return `        mediaType ${JSON.stringify(mediaType.constant)}\n`;
+    }
+    const allowed = mediaType.allowed === undefined ?
+        "" :
+        ` in ${mediaType.allowed.map(entry => JSON.stringify(entry)).join(", ")}`;
+    return `        mediaType field ${mediaType.field}${allowed}\n`;
 }
 
 /**
@@ -110,20 +235,13 @@ export class ContentDeclarations {
         if (this.isEmpty()) {
             return "";
         }
-        const blocks = this.declarations.map(({ type, declaration }) => {
-            const mediaTypes = declaration.mediaTypes
-                .map(mediaType => JSON.stringify(mediaType))
-                .join(", ");
-            const mediaTypeField = declaration.mediaTypeField === undefined ?
-                "" :
-                `        mediaType ${declaration.mediaTypeField}\n`;
-            return `    ${type} {\n` +
-                `        hash ${declaration.hashField}\n` +
-                `        maxBytes ${declaration.maxBytes}\n` +
-                `        mediaTypes ${mediaTypes}\n` +
-                mediaTypeField +
-                `    }\n`;
-        }).join("");
+        const blocks = this.declarations.map(({ type, declaration }) =>
+            `    ${type} {\n` +
+            `        hash ${declaration.hashField}\n` +
+            `        maxBytes ${declaration.maxBytes}\n` +
+            describeMediaType(declaration.mediaType) +
+            `    }\n`
+        ).join("");
         return `content {\n${blocks}}\n`;
     }
 }
