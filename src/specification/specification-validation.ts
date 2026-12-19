@@ -46,12 +46,14 @@ export function matchStructureError(match: Match): string | null {
  * not every question: `detectDisconnectedSpecification` covers connectedness,
  * which no single match can decide.
  *
- * This is jinaga-spec's `isRootedDeep` (`JinagaSpec/Feeds.lean`), a clause of
- * `Proof.bound` and of a rule's check at policy load, and `boundErrors` calls
- * it as that clause. It covers more than the Lean definition does: Lean's
- * `Specification` has no conditions on its givens, and this reports an
- * unrooted match inside one. It also asks a match to *begin* with a path
- * condition, where `isRootedDeep` asks only that it have one.
+ * This is stricter than jinaga-spec's `isRootedDeep`, which {@link
+ * rootedErrors} reports: a match written `[!E { ... } path]` has a path
+ * condition, so `isRootedDeep` accepts it (vector
+ * `context-chain/path-after-existential`), and this refuses it. Refusing it
+ * at an authoring boundary is right, because the text reads as though the
+ * condition filtered facts the match had not yet named. Refusing it where
+ * RR-1 is decided is not, so {@link boundErrors} reads `rootedErrors`
+ * instead.
  *
  * @param specification The specification to validate.
  * @returns One message per unrooted match, or an empty array if every match is rooted.
@@ -101,6 +103,65 @@ export function wellFormedErrors(specification: Specification): string[] {
     givens.forEach(name => checkNotReserved(name, errors));
     checkSpecification(givens, specification.matches, specification.projection, errors);
     return errors;
+}
+
+/**
+ * Report a match that has no path condition anywhere in its conditions --
+ * in the specification's matches, in the matches of every existential
+ * condition at any depth, and in the matches of every child specification
+ * of its projection.
+ *
+ * This is jinaga-spec's `isRootedDeep` (`JinagaSpec/Feeds.lean`,
+ * `isRootedDeep_iff`), a clause of `Proof.bound` (RR-1) and of a rule's
+ * check at policy load (`Rule.check`). {@link boundErrors} reads it as that
+ * clause.
+ *
+ * Rooting is what lets a feed reach facts at all: Jinaga walks edges out of
+ * the facts it was given, and an existential condition only filters the
+ * candidates a path condition produced, so a match with no path condition
+ * names no candidates.
+ *
+ * Where a match has one, this does not ask where it is written. {@link
+ * validateSpecification} does, and is the check an authoring boundary wants;
+ * this is the check RR-1 wants, so that a read jinaga-spec calls bound is
+ * not refused here. Lean's `Specification` has no conditions on its givens,
+ * and neither does this: `boundErrors` refuses a proof that has them, and
+ * `validateSpecification` reports an unrooted match inside one.
+ *
+ * @param specification The specification to check.
+ * @returns One message per unrooted match, or an empty array if every match has a path condition.
+ */
+export function rootedErrors(specification: Specification): string[] {
+    const errors: string[] = [];
+    rootedMatches(specification.matches, errors);
+    rootedProjection(specification.projection, errors);
+    return errors;
+}
+
+function rootedMatches(matches: Match[], errors: string[]) {
+    for (const match of matches) {
+        if (!match.conditions.some(isPathCondition)) {
+            errors.push(`The match for '${match.unknown.name}' has no path condition. ` +
+                `An existential condition can only filter a match, so it cannot be the only condition. ` +
+                `Join '${match.unknown.name}' to a given or a prior label with a path condition.`);
+        }
+        for (const condition of match.conditions) {
+            if (!isPathCondition(condition)) {
+                rootedMatches(condition.matches, errors);
+            }
+        }
+    }
+}
+
+function rootedProjection(projection: Projection, errors: string[]) {
+    if (projection.type === "composite") {
+        for (const component of projection.components) {
+            if (component.type === "specification") {
+                rootedMatches(component.matches, errors);
+                rootedProjection(component.projection, errors);
+            }
+        }
+    }
 }
 
 /**
