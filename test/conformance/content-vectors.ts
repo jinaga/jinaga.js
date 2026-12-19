@@ -1,10 +1,12 @@
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { boundErrors } from "../../src/specification/bound";
+import { rootedErrors } from "../../src/specification/specification-validation";
 import { Specification } from "../../src/specification/specification";
 
 /**
- * Run jinaga-spec's content vectors against `boundErrors`.
+ * Run jinaga-spec's content vectors against `boundErrors`, and its
+ * context-chain vectors against the rootedness clause `boundErrors` reads.
  *
  * `POST /content/{key}/read` answers 400 exactly when the reader's proof is
  * not bound (RR-1: `read` in jinaga-spec's `ports/typescript/content-store.ts`
@@ -21,6 +23,16 @@ import { Specification } from "../../src/specification/specification";
  * until a step is added there for this one, run it by hand:
  * `npm run conformance:content -- /path/to/jinaga-spec`.
  */
+
+/**
+ * A context-chain vector: its specification placed and renamed apart, and
+ * whether jinaga-spec's `isRootedDeep` holds of that form.
+ */
+interface ContextChainVector {
+    name: string;
+    renamed: Specification;
+    rooted: boolean;
+}
 
 /** A read step of a vector: the facts bound to the givens, and the response. */
 interface ReadStep {
@@ -84,6 +96,43 @@ export function checkContentVectors(directory: string): Report {
 }
 
 /**
+ * Check `rootedErrors` against every context-chain vector in `directory`,
+ * which holds jinaga-spec's `vectors/context-chain`.
+ *
+ * `boundErrors` reads `rootedErrors` as RR-1's rootedness clause, and these
+ * vectors are what state that clause: each carries its specification placed
+ * and renamed apart as `renamed`, and `rooted`, which is `isRootedDeep` of
+ * that form. A check that refuses more than `isRootedDeep` does makes
+ * `boundErrors` answer 400 for a read jinaga-spec calls bound, which no
+ * content vector catches.
+ */
+export function checkRootedVectors(directory: string): Report {
+    const files = readdirSync(directory).filter(file => file.endsWith(".json")).sort();
+    if (files.length === 0) {
+        throw new Error(`No context-chain vectors in ${directory}.`);
+    }
+    const failures: string[] = [];
+    let checked = 0;
+    let refused = 0;
+    for (const file of files) {
+        const vector: ContextChainVector = JSON.parse(readFileSync(join(directory, file), "utf8"));
+        checked++;
+        if (!vector.rooted) {
+            refused++;
+        }
+        const errors = rootedErrors(vector.renamed);
+        if (vector.rooted && errors.length > 0) {
+            failures.push(`${vector.name}: the vector records it as rooted, and rootedErrors reports ` +
+                `${JSON.stringify(errors)}.`);
+        }
+        else if (!vector.rooted && errors.length === 0) {
+            failures.push(`${vector.name}: the vector records it as unrooted, and rootedErrors reports nothing.`);
+        }
+    }
+    return { failures, checked, refused };
+}
+
+/**
  * `npm run conformance:content -- <jinaga-spec checkout>`, or with
  * `JINAGA_SPEC` naming one. Defaults to a sibling checkout, as jinaga-spec's
  * own runners default to a sibling jinaga.js.
@@ -91,8 +140,8 @@ export function checkContentVectors(directory: string): Report {
 function main(): void {
     const checkout = resolve(process.argv[2] ?? process.env.JINAGA_SPEC ?? join(__dirname, "../../../jinaga-spec"));
     const directory = join(checkout, "vectors", "content");
-    if (!existsSync(directory)) {
-        process.stderr.write(`No content vectors at ${directory}. ` +
+    if (!existsSync(directory) || !existsSync(join(checkout, "vectors", "context-chain"))) {
+        process.stderr.write(`No content and context-chain vectors under ${join(checkout, "vectors")}. ` +
             `Pass a jinaga-spec checkout at the commit conformance/jinaga-spec.ref pins, ` +
             `or set JINAGA_SPEC.\n`);
         process.exit(1);
@@ -103,7 +152,16 @@ function main(): void {
     }
     process.stdout.write(`${checked - failures.length} of ${checked} content vector read steps agree with ` +
         `boundErrors, ${refused} of them refusals.\n`);
-    process.exit(failures.length === 0 ? 0 : 1);
+
+    const chain = join(checkout, "vectors", "context-chain");
+    const rooted = checkRootedVectors(chain);
+    for (const failure of rooted.failures) {
+        process.stdout.write(`FAIL ${failure}\n`);
+    }
+    process.stdout.write(`${rooted.checked - rooted.failures.length} of ${rooted.checked} context-chain vectors ` +
+        `agree with rootedErrors, ${rooted.refused} of them unrooted.\n`);
+
+    process.exit(failures.length === 0 && rooted.failures.length === 0 ? 0 : 1);
 }
 
 if (require.main === module) {

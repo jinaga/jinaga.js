@@ -2,7 +2,7 @@ import { feedsOf } from "./feeds";
 import { detectMisplacedGrants } from "./grant-refusal";
 import { Invalid } from "./invalid";
 import { Specification } from "./specification";
-import { givenNameErrors, validateSpecification, wellFormedErrors } from "./specification-validation";
+import { givenNameErrors, rootedErrors, wellFormedErrors } from "./specification-validation";
 import { detectDisconnectedSpecification } from "./UnionFind";
 
 /**
@@ -17,12 +17,15 @@ import { detectDisconnectedSpecification } from "./UnionFind";
  * asks of a feed *and* so does each feed of its feed form, which no single
  * existing check decides.
  *
- * An empty result means the proof is bound. Each message names one clause
- * that failed, in the order `bound` evaluates them, because a later clause
- * reads a form that an earlier one vouches for: the connectedness and grant
- * checks read the placed form of a specification that is already well formed
- * and rooted, and the per-feed checks read feeds cut from a specification
- * that is already feed-bindable.
+ * An empty result means the proof is bound. Every clause that can be decided
+ * on its own is decided, so one call reports every independent defect. A
+ * clause that reads a form another clause vouches for waits for it: the
+ * connectedness and grant checks read the placed form of a specification
+ * that is already well formed and rooted and declares each given once, and
+ * the per-feed checks read feeds cut from a specification that is already
+ * feed-bindable and whose givens carry no conditions. Gating those is not
+ * hiding a defect, because what they would report is derived from one
+ * already reported.
  *
  * @param specification The proof's specification.
  * @param givenCount How many facts the proof supplies for its givens.
@@ -43,12 +46,10 @@ export function boundErrors(specification: Specification, givenCount: number): s
             `jinaga-spec's specification cannot express a condition on a given, so no theorem covers a proof ` +
             `that has one. Write the condition as a match of its own.`);
     }
-    if (errors.length > 0) {
-        return errors;
-    }
     const ofSpecification = feedBindableErrors(specification);
-    if (ofSpecification.length > 0) {
-        return ofSpecification;
+    errors.push(...ofSpecification);
+    if (ofSpecification.length > 0 || conditioned.length > 0) {
+        return errors;
     }
     // A read is bound only when the feed endpoint would accept every feed it
     // would request (`Replicator.feed_of_bound`). A feed of cut G, placed and
@@ -56,15 +57,16 @@ export function boundErrors(specification: Specification, givenCount: number): s
     // move a condition onto an earlier match, which then has a grant written
     // after it (jinaga-spec's vector `feed-not-bindable-proof`), or a feed of
     // the feed can be a product.
-    return feedsOf(specification).flatMap(feedBindableErrors);
+    errors.push(...feedsOf(specification).flatMap(feedBindableErrors));
+    return errors;
 }
 
 /**
  * Report why a specification is not one the feed endpoint would serve
  * (jinaga-spec's `Specification.isFeedBindable`): every descendant well
  * formed (`wellFormedErrors`), every match at any depth rooted by a path
- * condition (`validateSpecification`, which is jinaga-spec's
- * `isRootedDeep`), its givens named once (`givenNameErrors`), every
+ * condition (`rootedErrors`, jinaga-spec's `isRootedDeep`), its givens
+ * named once (`givenNameErrors`), every
  * descendant of the placed form connected and every feed of its feed form
  * joined (`detectDisconnectedSpecification`), and, of that feed form, each
  * grant written before what it grants and none as a positive condition on
@@ -79,7 +81,7 @@ export function boundErrors(specification: Specification, givenCount: number): s
 function feedBindableErrors(specification: Specification): string[] {
     const written = [
         ...wellFormedErrors(specification),
-        ...validateSpecification(specification),
+        ...rootedErrors(specification),
         ...givenNameErrors(specification)
     ];
     if (written.length > 0) {
