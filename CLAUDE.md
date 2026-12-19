@@ -67,7 +67,7 @@ A change in behavior needs a regression test that fails before the change and pa
 
 ## Conformance vectors
 
-[jinaga-spec](https://github.com/jinaga/jinaga-spec) states the well-formedness check, `splitBeforeFirstSuccessor` and the inverses of a specification in Lean, proves them, and generates conformance vectors from the definitions. The `conformance` job in `main.yml` runs that repository's three runners against this checkout at the jinaga-spec commit named in `conformance/jinaga-spec.ref`. A fourth runner lives in this repository and is not yet wired into that job.
+[jinaga-spec](https://github.com/jinaga/jinaga-spec) states the well-formedness check, `splitBeforeFirstSuccessor` and the inverses of a specification in Lean, proves them, and generates conformance vectors from the definitions. The `conformance` job in `main.yml` runs that repository's three runners against this checkout at the jinaga-spec commit named in `conformance/jinaga-spec.ref`. Two more runners live in this repository, and neither is wired into that job.
 
 `ports/typescript/run-vectors.ts` compares the split's head and tail, checks that `AuthorizationRules` refuses a rule exactly when its tail reads the given, and compares `wellFormedErrors` against each well-formedness vector.
 
@@ -75,9 +75,11 @@ A change in behavior needs a regression test that fails before the change and pa
 
 `test/conformance/content-vectors.ts`, in *this* repository, runs the content vectors against `boundErrors`. A content read answers 400 exactly when the reader's proof is not bound (RR-1, jinaga-spec's `Proof.bound`), so each read step of each vector states whether `boundErrors` must refuse that proof. jinaga-spec's own content runner drives its reference store rather than this library, which is why this one lives here. **The `conformance` job does not run it**, because adding a step to a workflow file needs a push the night shift cannot make; run it by hand with the command below until that step is added, and read a green `conformance` job as covering three vector sets rather than four.
 
+`test/conformance/rule-vectors.ts`, also in this repository, runs the rule verdicts of the fact-read, content and established vectors against `DistributionRules.loadFromDescription`. jinaga-spec states which distribution rules a loader accepts and why it refuses the rest (`Rule.check`), and how many feeds it keeps for one it accepts (`Rule.feeds`), and no runner in jinaga-spec reads those against this library. **The `conformance` job does not run it**, for the same reason it does not run the content vectors: the night shift's token cannot push a workflow file. Adding both to that job is one step, and until it is there, read a green `conformance` job as covering three vector sets rather than five.
+
 `ports/typescript/run-feed-vectors.ts` runs the feed vectors. It requires that this library's `buildFeeds` give each vector's `grantFeeds`, the feeds a replicator serves, structurally and in order; that a replica holding what they deliver, with predecessors, read each vector's results, its child specifications' included; and that they send exactly the vector's `grantSends`. Where a feed a replicator would serve is not joined, this library must refuse the specification instead.
 
-To run them locally, check out jinaga-spec at the pinned commit (`git checkout $(cat /path/to/jinaga.js/conformance/jinaga-spec.ref)`), with `npm ci` done in this repository:
+To run the three in jinaga-spec locally, check out jinaga-spec at the pinned commit (`git checkout $(cat /path/to/jinaga.js/conformance/jinaga-spec.ref)`), with `npm ci` done in this repository:
 
 ```
 cd ports/typescript
@@ -87,13 +89,14 @@ JINAGA_JS=/path/to/jinaga.js npm run inverse
 JINAGA_JS=/path/to/jinaga.js npm run feeds
 ```
 
-The content vectors run from this repository instead, naming that same checkout:
+The content and rule vectors run from this repository instead, naming that same checkout:
 
 ```
 npm run conformance:content -- /path/to/jinaga-spec
+npm run conformance:rules -- /path/to/jinaga-spec
 ```
 
-To move the pin, write the new jinaga-spec commit to `conformance/jinaga-spec.ref` as a full 40-character SHA, and run all four runners locally at it. The workflow reads the pin from that file and refuses anything but a full SHA, so moving it needs no edit to `main.yml`. A failing vector means this library and the specification disagree: change the library, or report the disagreement against jinaga-spec. Never edit a vector to match.
+To move the pin, write the new jinaga-spec commit to `conformance/jinaga-spec.ref` as a full 40-character SHA, and run all five runners locally at it. The workflow reads the pin from that file and refuses anything but a full SHA, so moving it needs no edit to `main.yml`. A failing vector means this library and the specification disagree: change the library, or report the disagreement against jinaga-spec. Never edit a vector to match.
 
 ## Feed vectors this library emits
 

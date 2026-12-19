@@ -15,7 +15,8 @@
     "include": [
         "src/**/*.ts",
         "test/vectors/**/*.ts",
-        "test/conformance/content-vectors.ts"
+        "test/conformance/content-vectors.ts",
+        "test/conformance/rule-vectors.ts"
     ],
     "exclude": [
         "test/vectors/**/*Spec.ts"

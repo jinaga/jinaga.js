@@ -1,12 +1,12 @@
 import { User } from "../model/user";
 import { describeSpecification } from "../specification/description";
-import { buildFeeds } from "../specification/feed-builder";
-import { detectMisplacedGrants } from "../specification/grant-refusal";
+import { buildRuleFeeds } from "../specification/feed-builder";
 import { SpecificationOf } from "../specification/model";
 import { Specification } from "../specification/specification";
 import { skeletonOfSpecification } from "../specification/skeleton";
 import { SpecificationParser } from "../specification/specification-parser";
-import { givenNameErrors, validateSpecificationOrThrow } from "../specification/specification-validation";
+import { givenNameErrors } from "../specification/specification-validation";
+import { refuseRule } from "./rule-refusal";
 
 interface DistributionRule {
   specification: Specification;
@@ -63,6 +63,11 @@ export class DistributionRules {
   }
 
   public static combine(distributionRules: DistributionRules, specification: Specification, user: Specification | null) {
+    // The loader's check of the rule, naming the clause it breaks
+    // (jinaga-spec's `Rule.check`). It runs before the checks below, which are
+    // this library's own, so that a rule jinaga-spec refuses is refused for
+    // the reason jinaga-spec gives.
+    refuseRule(specification, user);
     return new DistributionRules([
       ...distributionRules.rules,
       {
@@ -99,15 +104,14 @@ export class DistributionRules {
  * therefore fails distribution for queries that have nothing to do with it, so
  * the rule is rejected here, where the specification that carries the defect
  * can still be named.
+ *
+ * `refuseRule` has already run the loader's own check of the rule. What is
+ * left here is this library's: a given named twice, which the engine binds by
+ * name and could not tell apart, and a feed whose skeleton cannot be built.
  */
 function buildFeedsOfRule(specification: Specification): Specification[] {
-  validateSpecificationOrThrow(specification, "The specification of a distribution rule");
   throwIfGivenNamedTwice(specification, "The specification of a distribution rule");
-  // A rule's share specification is cut into feeds like a read, so it is
-  // refused for a grant its feeds cannot carry. Its user query is run, never
-  // cut into feeds, so it is not.
-  detectMisplacedGrants(specification);
-  const feeds = buildFeeds(specification);
+  const feeds = buildRuleFeeds(specification);
   for (const feed of feeds) {
     try {
       skeletonOfSpecification(feed);
@@ -122,7 +126,6 @@ function buildFeedsOfRule(specification: Specification): Specification[] {
 
 function validatedUserSpecification(user: Specification | null): Specification | null {
   if (user) {
-    validateSpecificationOrThrow(user, "The user specification of a distribution rule");
     throwIfGivenNamedTwice(user, "The user specification of a distribution rule");
     // `DistributionEngine.canDistributeTo` reads the principal out of this
     // projection, and throws while distributing if it is anything else. A rule

@@ -259,15 +259,25 @@ describe("Disconnected specification detection at parse time", () => {
             }`)).not.toThrow();
     });
 
-    it("refuses a distribution rule whose share specification is disconnected", () => {
-        // The rule set is refused where it is parsed, rather than later when a
-        // feed is built from it.
-        expect(() => DistributionRules.loadFromDescription(`
+    it("loads a distribution rule whose share specification is disconnected", () => {
+        // A read is cut into the feeds its reader asked for, so a product
+        // among them refuses the read, above. A rule asks for no feed: it
+        // establishes the ones it can serve, and denies a reader whose feed is
+        // not among them. So the loader's check of a rule has no connectivity
+        // clause (jinaga-spec's `Rule.check`), and the products of its cut are
+        // dropped (`Rule.feeds`) rather than refusing the rule. Here every
+        // feed of the cut holds both chains, so the rule loads and shares
+        // nothing. See `test/distribution/ruleRefusalSpec.ts` for the rules
+        // this turns around that do share something.
+        const rules = DistributionRules.loadFromDescription(`
             distribution {
                 share ${disconnectedProduct}
                 with (user: Jinaga.User) {
                 } => user
-            }`)).toThrow(DisconnectedSpecificationError);
+            }`).rules;
+
+        expect(rules).toHaveLength(1);
+        expect(rules[0].feeds).toHaveLength(0);
     });
 });
 
