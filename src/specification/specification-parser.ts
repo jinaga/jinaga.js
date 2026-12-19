@@ -583,7 +583,8 @@ export class SpecificationParser {
         // its components. Refuse it here, where the text enters, rather than
         // leaving each store to invent an answer. This covers a client query,
         // and the specifications in authorization rules and purge conditions.
-        // A distribution rule's are read by `parseRuleSpecification` instead.
+        // A distribution rule's specifications are read by
+        // `parseRuleSpecification` instead.
         detectDisconnectedSpecification(specification);
         return specification;
     }

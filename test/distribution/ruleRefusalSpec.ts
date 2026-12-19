@@ -5,10 +5,11 @@ import { DistributionRules, MisplacedGrantError, refusalOfError, RuleRefusal, Ru
  * `JinagaSpec/Content.lean`) rather than to what a read is held to. The
  * specifications below are the share specifications and user queries of
  * jinaga-spec's own vectors, named in each case, so that a reader can compare
- * the verdict here with the verdict the vector carries. The conformance runner
- * `conformance/run-rule-vectors.mjs` reads every one of those vectors at the
- * pinned commit; these cases pin the handful that the change turns around, and
- * they run without a checkout of jinaga-spec.
+ * the verdict here with the verdict the vector carries. The conformance
+ * runner `test/conformance/rule-vectors.ts`, which
+ * `npm run conformance:rules -- /path/to/jinaga-spec` runs, reads every one of
+ * those vectors at the pinned commit; these cases pin the handful that the
+ * change turns around, and they run without a checkout of jinaga-spec.
  */
 
 function policy(shareText: string, userText: string | null): string {
