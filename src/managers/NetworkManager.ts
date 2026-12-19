@@ -5,9 +5,9 @@ import { DistributionDeniedError, DistributionDiagnostic, isStructuralDenialCode
 import { Subscriber } from "../observer/subscriber";
 import { describeDeclaration, describeSpecification } from "../specification/description";
 import { buildFeeds } from "../specification/feed-builder";
-import { FeedCache } from "../specification/feed-cache";
+import { FeedCache, FeedObject } from "../specification/feed-cache";
 import { Specification, reduceSpecification } from "../specification/specification";
-import { FactEnvelope, FactReference, ReferencesByName, Storage, factReferenceEquals, saveAndNotify, takeBookmark } from "../storage";
+import { FactEnvelope, FactReference, ReferencesByName, Storage, factReferenceEquals, saveAndNotify, takeBookmark, uniqueFactReferences } from "../storage";
 import { computeStringHash } from "../util/encoding";
 import { FeedTimeoutError, ValidationError } from "../util/errors";
 import { TIMED_OUT, withTimeout } from "../util/promise";
@@ -100,8 +100,8 @@ export class NetworkNoOp implements Network {
  *
  * | Engine code | `feeds` (registration) | stream | one page |
  * |---|---|---|---|
- * | success | every feed, `authorized` | empty response | empty page |
- * | `principal-excluded` | every feed, `reactive` | empty response | `ForbiddenError` |
+ * | success | every feed, `authorized` | what the feed selects | what the feed selects |
+ * | `principal-excluded` | every feed, `reactive` | empty response, stays open | `ForbiddenError` |
  * | `not-authenticated` | `HttpError` 401 | `HttpError` 401 | `HttpError` 401 |
  * | structural | `ForbiddenError` | `ForbiddenError` | `ForbiddenError` |
  *
@@ -110,6 +110,29 @@ export class NetworkNoOp implements Network {
  * Only a specification no rule will ever admit is refused outright, which
  * `NetworkManager` raises to the application as the same
  * `DistributionDeniedError` a replicator's 403 raises.
+ *
+ * `store` is the *replicator's* own graph, not the reader's (issue #230). A
+ * feed's page and its stream read that graph, and `load` answers from it, so a
+ * reader holds a fact of it only once an authorized feed has delivered it.
+ * `receive` is the other direction: the facts the reader writes, which a
+ * `JinagaTest` client sends through its fork as a deployed client sends them to
+ * a replicator. Without a store this answers every authorized feed as the end
+ * of the feed, which is what a caller that is checking authorization alone
+ * needs.
+ *
+ * A `MemoryStore` feed answers the whole feed and defines no bookmark of its
+ * own, so this keeps the history a bookmark is a position in: for each feed,
+ * every tuple it has ever selected, in the order it first appeared. A page is
+ * the tuples beyond the reader's position, and a position past the end is an
+ * empty page.
+ *
+ * The history is what makes a position mean the same thing twice. A feed's
+ * current tuples are not an append-only sequence: a successor walk appends, but
+ * a fact that witnesses a negative condition withdraws a tuple, so counting
+ * today's tuples would reuse a position a withdrawal freed and skip the next
+ * tuple to arrive for good. A withdrawn tuple keeps its place here, as it keeps
+ * its place in a replicator's history, and the excluding feed is what carries
+ * the witness that withdraws the reader's own row.
  *
  * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
  * builds, has feeds no rule covers -- the lifted user query's own feeds among
@@ -121,9 +144,26 @@ export class NetworkNoOp implements Network {
 export class NetworkDistribution implements Network {
     private feedCache = new FeedCache();
 
+    /**
+     * Each open stream's own delivery, registered while it is connected. A
+     * fact that reaches the replicator wakes every one of them, which is how a
+     * feed that was waiting for a rule to name its reader starts delivering.
+     */
+    private readonly streams = new Set<() => Promise<void>>();
+
+    /** True while `receive` is waiting on the deliveries it started. */
+    private delivering = false;
+
+    /**
+     * Each feed's history, by the feed hash a reader's bookmark is a position
+     * in. `fetchFeed` and `streamFeed` share it, as they share a replicator's.
+     */
+    private readonly histories = new Map<string, FeedHistory>();
+
     constructor(
         private readonly distributionEngine: DistributionEngine,
-        private readonly user: FactReference | null
+        private readonly user: FactReference | null,
+        private readonly store?: Storage
     ) { }
 
     async feeds(start: FactReference[], specification: Specification): Promise<FeedsResponse> {
@@ -137,7 +177,7 @@ export class NetworkDistribution implements Network {
             throw unauthenticated(whole.reason);
         }
         if (whole.type === 'failure' && isStructuralDenialCode(whole.code)) {
-            throw refused(whole.reason);
+            throw refused(whole.reason, whole.code);
         }
         const hashes = this.feedCache.addFeeds(feeds, namedStart);
         // Every feed is registered. Each one's own verdict says whether it is
@@ -174,12 +214,12 @@ export class NetworkDistribution implements Network {
             throw new Error(`Feed ${feed} not found`);
         }
         await this.authorize([feedObject.feed], feedObject.namedStart);
-
-        // Pretend that we are at the end of the feed.
-        return {
-            references: [],
-            bookmark
-        };
+        if (!this.store) {
+            // No replicator graph to read, so answer as the end of the feed.
+            return { references: [], bookmark };
+        }
+        const page = await this.pageOfFeed(feed, feedObject, positionOf(bookmark));
+        return { references: page.references, bookmark: page.bookmark };
     }
 
     streamFeed(feed: string, bookmark: string, onResponse: (factReferences: FactReference[], nextBookmark: string) => Promise<void>, onError: (err: Error) => void, feedRefreshIntervalSeconds: number): () => void {
@@ -188,29 +228,150 @@ export class NetworkDistribution implements Network {
             onError(new Error(`Feed ${feed} not found`));
             return () => { };
         }
-        this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user)
-            .then(result => {
-                if (result.type === 'failure' && result.code === 'not-authenticated') {
+        let stopped = false;
+        let position = positionOf(bookmark);
+        let held = bookmark;
+        const deliver = async () => {
+            if (stopped) {
+                return;
+            }
+            const result = await this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user);
+            if (stopped) {
+                return;
+            }
+            if (result.type === 'failure') {
+                if (result.code === 'not-authenticated') {
                     onError(unauthenticated(result.reason));
                     return;
                 }
-                if (result.type === 'failure' && !isPrincipalExcluded(result.code)) {
-                    onError(refused(result.reason));
+                if (!isPrincipalExcluded(result.code)) {
+                    onError(refused(result.reason, result.code));
                     return;
                 }
-                // Authorized, or waiting for a rule to name the reader. A
-                // replicator holds such a stream open and sends nothing, so
-                // this answers as the end of the feed and reports nothing.
-                onResponse([], bookmark);
-            })
-            .catch(err => {
-                onError(err);
-            });
-        return () => { };
+                // Waiting for a rule to name the reader. A replicator holds
+                // such a stream open and sends nothing, so this answers with
+                // the position it already held and reports nothing. The
+                // stream stays registered, so the fact that names the reader
+                // brings it back here authorized.
+                await onResponse([], held);
+                return;
+            }
+            if (!this.store) {
+                await onResponse([], held);
+                return;
+            }
+            const page = await this.pageOfFeed(feed, feedObject, position);
+            if (stopped) {
+                return;
+            }
+            position = page.position;
+            held = page.bookmark;
+            await onResponse(page.references, page.bookmark);
+        };
+        // One delivery at a time, so two facts arriving together cannot read
+        // the same cursor and send the same tuples twice.
+        let pending: Promise<void> = Promise.resolve();
+        const run = () => {
+            pending = pending
+                .then(deliver)
+                .catch(err => {
+                    if (!stopped) {
+                        onError(err);
+                    }
+                });
+            return pending;
+        };
+        this.streams.add(run);
+        run();
+        return () => {
+            stopped = true;
+            this.streams.delete(run);
+        };
     }
 
     load(factReferences: FactReference[]): Promise<FactEnvelope[]> {
-        return Promise.resolve([]);
+        if (!this.store) {
+            return Promise.resolve([]);
+        }
+        return this.store.load(factReferences);
+    }
+
+    /**
+     * Receive the facts the reader wrote, as a replicator receives a client's
+     * save (issue #230). They join the replicator's graph, so the rules' user
+     * queries and every feed read them from here on, and each open stream
+     * delivers what its feed now selects -- including a feed that was waiting
+     * for a rule to name this reader, which one of these facts may have done.
+     *
+     * Without a store there is no replicator graph to add to, so this is inert
+     * and the caller's own save is all that happens.
+     */
+    async receive(envelopes: FactEnvelope[]): Promise<void> {
+        if (!this.store) {
+            return;
+        }
+        const added = await this.store.save(envelopes);
+        if (added.length === 0) {
+            return;
+        }
+        // Each stream queues its own delivery, so the work is registered
+        // whether or not this call waits for it.
+        const deliveries = [...this.streams].map(stream => stream());
+        if (this.delivering) {
+            // Re-entered from inside a delivery: an observer this one notified
+            // wrote a fact of its own. Waiting here would wait for the
+            // delivery that is waiting for this write, so the queued work runs
+            // after it instead.
+            return;
+        }
+        this.delivering = true;
+        try {
+            await Promise.all(deliveries);
+        }
+        finally {
+            this.delivering = false;
+        }
+    }
+
+    /**
+     * What this feed selects in the replicator's graph beyond `position`, and
+     * the cursor that follows it. A page carries each tuple's facts, as a
+     * replicator's page does, so the reader can load them with their
+     * predecessors.
+     */
+    private async pageOfFeed(feed: string, feedObject: FeedObject, position: number): Promise<{ references: FactReference[], bookmark: string, position: number }> {
+        const history = await this.historyOfFeed(feed, feedObject);
+        if (history.length <= position) {
+            // The reader is at the end of the feed, so the cursor stands.
+            return { references: [], bookmark: String(position), position };
+        }
+        const references = uniqueFactReferences(
+            history.slice(position).reduce<FactReference[]>((all, facts) => all.concat(facts), []));
+        return { references, bookmark: String(history.length), position: history.length };
+    }
+
+    /**
+     * This feed's history, extended with whatever it selects now that it has
+     * not selected before. Nothing is ever removed, so a position that named a
+     * tuple still names it after a negative condition has withdrawn that tuple
+     * from what the feed selects today.
+     */
+    private async historyOfFeed(feed: string, feedObject: FeedObject): Promise<FactReference[][]> {
+        let history = this.histories.get(feed);
+        if (!history) {
+            history = { keys: new Set<string>(), tuples: [] };
+            this.histories.set(feed, history);
+        }
+        const start = feedObject.feed.given.map(given => feedObject.namedStart[given.label.name]);
+        const { tuples } = await this.store!.feed(feedObject.feed, start, "");
+        for (const tuple of tuples) {
+            const key = tuple.facts.map(fact => `${fact.type}:${fact.hash}`).join("|");
+            if (!history.keys.has(key)) {
+                history.keys.add(key);
+                history.tuples.push(tuple.facts);
+            }
+        }
+        return history.tuples;
     }
 
     async intersectForSubscribe(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]> {
@@ -224,15 +385,23 @@ export class NetworkDistribution implements Network {
             if (canDistribute.code === 'not-authenticated') {
                 throw unauthenticated(canDistribute.reason);
             }
-            throw refused(canDistribute.reason);
+            throw refused(canDistribute.reason, canDistribute.code);
         }
     }
 }
 
-/** The refusal a replicator's 403 raises, carrying the engine's full reason. */
-function refused(reason: string): ForbiddenError {
+/**
+ * The refusal a replicator's 403 raises, carrying the engine's full reason.
+ *
+ * The body carries the engine's own code as well (issue #230), so a refusal
+ * raised in process reports the code a replicator would. Read back by
+ * `structuralCodeOf`, it is what tells a specification narrowed past its rule
+ * from one no rule covers; without it every in-process refusal reached an
+ * application as `no-matching-rule`.
+ */
+function refused(reason: string, code: DistributionDenialCode): ForbiddenError {
     const text = `Not authorized: ${reason}`;
-    return new ForbiddenError(text, text);
+    return new ForbiddenError(text, { code, reason: text });
 }
 
 /** The challenge a replicator's 401 raises, carrying the engine's full reason. */
@@ -248,6 +417,25 @@ function unauthenticated(reason: string): HttpError {
  */
 function isPrincipalExcluded(code: DistributionDenialCode): boolean {
     return code === 'principal-excluded';
+}
+
+/**
+ * One feed's history: the tuples it has ever selected, in the order they first
+ * appeared, with the keys that say which of them it has already recorded.
+ */
+interface FeedHistory {
+    keys: Set<string>;
+    tuples: FactReference[][];
+}
+
+/**
+ * The cursor a bookmark names for an in-process feed: how far into that feed's
+ * history the reader has read. Anything else -- the empty bookmark a reader
+ * starts with, or one another peer wrote -- reads as the start of the feed.
+ */
+function positionOf(bookmark: string): number {
+    const position = Number(bookmark);
+    return Number.isInteger(position) && position >= 0 ? position : 0;
 }
 
 /**

@@ -50,7 +50,7 @@ What a refusal reaches a user as depends on the code and on the request:
 
 A reactive reader is a user no rule names yet, though some rule has the feed's shape; a registration is refused only when some feed would never be admitted. On the client a refused registration raises `DistributionDeniedError`, a refused page ends that feed's fetch with its bookmark unchanged, and a stream stops on a 403 and on a 401 that reauthenticating did not cure. `documentation/feeds.md` states the whole mapping.
 
-This engine backs both `JinagaTest` and the real replicator (jinaga-server). They are intended to stay in lock-step, but that has not always held in practice. **A passing `JinagaTest` run is not sufficient evidence that a distribution or feed-decomposition fix works.** Test at the level of the failing mechanism, not only end to end.
+This engine backs both `JinagaTest` and the real replicator (jinaga-server). They are intended to stay in lock-step, but that has not always held in practice. With distribution rules set, `JinagaTest` is two peers: `replicatorState` (alias `initialState`) seeds the simulated replicator's graph, `clientState` the client's, authorization is checked against the replicator's, and the test client holds a fact only once an authorized feed has delivered it, so a test cannot observe what a deployed client could not receive. **A passing `JinagaTest` run is not sufficient evidence that a distribution or feed-decomposition fix works.** Test at the level of the failing mechanism, not only end to end.
 
 ## Replicas are peers: design for local truth
 

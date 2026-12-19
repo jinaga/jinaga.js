@@ -724,6 +724,16 @@ The client acts on each of those:
   lose access between the registration and a page, and a reactive feed is
   registered before any rule names its reader, so neither fails the read.
 
+`JinagaTest` answers the same way, from a replicator of its own. With
+distribution rules set it keeps a second graph for the simulated replicator:
+`replicatorState` (or its alias `initialState`) is saved there, a feed's page and its stream carry what that feed
+selects in it, and a fact the test client saves is sent to it through the
+client's fork. So the test client holds a fact only once an authorized feed has
+delivered it, exactly as a deployed client does, and a test cannot read a fact
+the rules withhold. `clientState` seeds what the client already holds, and the
+client's authorization check reads the replicator's graph. Without distribution
+rules there is one graph and it is the client's own.
+
 #### Error Response Handling
 
 ```typescript
