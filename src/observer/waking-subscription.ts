@@ -1,8 +1,10 @@
 import { DistributionIntersectionBranch } from "../distribution/distribution-engine";
+import { HttpError, isAuthenticationChallenge, isRefusal } from "../http/errors";
 import { FeedDecision } from "../http/messages";
 import { RetryWaits, resolveRetrySchedule } from "../http/retry";
+import { DistributionDeniedError } from "../managers/distributionDiagnostic";
 import { FactManager } from "../managers/factManager";
-import { DEFAULT_FEED_REFRESH_INTERVAL_SECONDS } from "../managers/NetworkManager";
+import { CachedFeeds, DEFAULT_FEED_REFRESH_INTERVAL_SECONDS } from "../managers/NetworkManager";
 import { InverseListener } from "../observable/observable";
 import { exactInverses } from "../specification/inverse-candidates";
 import { Specification } from "../specification/specification";
@@ -11,8 +13,8 @@ import { Trace } from "../util/trace";
 import { givenCandidateInverse } from "./recheck";
 
 /**
- * The feeds an intersected subscription holds, and how it gets them back once
- * a rule names its reader.
+ * The feeds an intersected subscription holds, and how it reads them once a
+ * rule names its reader.
  *
  * Intersection rewrites a subscription's specification so that, evaluated
  * locally, it yields nothing until a rule's user query names the reader. Those
@@ -20,29 +22,39 @@ import { givenCandidateInverse } from "./recheck";
  * intersected specification has feeds no rule covers, the lifted user query's
  * own among them, and they hold facts no rule shares with the reader. The
  * network is asked for the caller's own specification and givens, which it
- * decides like any other request, and it refuses them until
- * the reader is named.
+ * decides like any other request.
  *
- * A refusal does not end the subscription. It listens to the user query of
- * each rule that selected a branch, read with the givens the correspondence
- * assigns it, and asks again whenever a result naming the reader is gained or
- * lost, or one of those givens arrives. Nothing else would tell it to ask
- * again: the facts that authorize the reader are not in the feeds it asked
- * for. The lifted user query used to supply that signal, by having its own
- * feeds served unchecked.
+ * A reader no rule names yet is registered rather than refused (issue #503), so
+ * the subscription normally holds its feeds from the start and the stream is
+ * what waits. What the subscription still needs is a reason to read again once
+ * a rule names the reader, and that is what the listeners are for: it listens
+ * to the user query of each rule that selected a branch, read with the givens
+ * the correspondence assigns it, and asks again whenever a result naming the
+ * reader is gained or lost, or one of those givens arrives. Nothing else would
+ * tell it to ask again, because the facts that authorize the reader are not in
+ * the feeds it asked for.
  *
  * Once the network accepts, the feeds are held for the life of the
  * subscription, and every page of them is still decided by the network when it
  * is requested. The listeners are dropped then: a later wake-up would ask
  * nothing more.
  *
- * A refusal while waiting is the answer the subscription is waiting on, not a
- * failed load, so it is never reported on the load-error channel.
+ * A refusal ends the subscription. It is an answer the replicator will repeat
+ * for this reader, so it is reported on the load-error channel, it reaches the
+ * caller that opened the subscription, and the subscription stops asking. It
+ * used to be read as the answer the subscription was waiting on, which left a
+ * reader no rule will ever name waiting forever.
  */
 export class WakingSubscription {
     private feeds: string[] = [];
     private subscribed = false;
     private stopped = false;
+    /**
+     * The network refused this subscription's request with an answer it will
+     * repeat, so it has stopped asking. Distinct from `stopped`, which the
+     * caller sets by releasing the subscription.
+     */
+    private refused = false;
     private listeners: InverseListener[] = [];
     /**
      * The request loop in flight. Cleared by the loop itself, in the same
@@ -103,16 +115,12 @@ export class WakingSubscription {
 
     /**
      * One pass over the subscription's feeds without holding them, as an
-     * observer's `refresh()` makes. While waiting, a refusal yields no
-     * decisions. Once the network has accepted, a refusal means the reader
-     * lost access, and it is the caller's, as for an unintersected
-     * subscription.
+     * observer's `refresh()` makes. A refusal is the caller's, as for an
+     * unintersected subscription: no rule will admit this reader, whether the
+     * network had accepted before or not.
      */
     async fetch(): Promise<FeedDecision[]> {
-        if (this.subscribed) {
-            return await this.factManager.fetch(this.start, this.specification);
-        }
-        return await this.factManager.fetchUnlessRefused(this.start, this.specification) ?? [];
+        return await this.factManager.fetch(this.start, this.specification);
     }
 
     stop() {
@@ -161,7 +169,7 @@ export class WakingSubscription {
     }
 
     private async wake() {
-        if (this.stopped || this.subscribed) {
+        if (this.stopped || this.subscribed || this.refused) {
             return;
         }
         try {
@@ -170,6 +178,10 @@ export class WakingSubscription {
         }
         catch (e) {
             // The load-error channel has already reported it.
+            if (this.refused) {
+                Trace.warn(`[WakingSubscription] Refused; no rule will name the reader: ${e}`);
+                return;
+            }
             Trace.warn(`[WakingSubscription] Could not subscribe after a wake-up, will retry: ${e}`);
             this.scheduleRetry();
         }
@@ -200,7 +212,7 @@ export class WakingSubscription {
      * decided on the store before the wake-up's facts arrived.
      */
     private ask(): Promise<void> {
-        if (this.stopped || this.subscribed) {
+        if (this.stopped || this.subscribed || this.refused) {
             return Promise.resolve();
         }
         this.askAgain = true;
@@ -216,11 +228,19 @@ export class WakingSubscription {
         try {
             while (this.askAgain && !this.stopped && !this.subscribed) {
                 this.askAgain = false;
-                const subscription = await this.factManager.subscribeUnlessRefused(
-                    this.start, this.specification, this.feedTimeoutMs);
-                if (subscription === null) {
-                    Trace.info(`[WakingSubscription] Refused until a rule names the reader`);
-                    continue;
+                let subscription: CachedFeeds;
+                try {
+                    subscription = await this.factManager.subscribe(
+                        this.start, this.specification, this.feedTimeoutMs);
+                }
+                catch (e) {
+                    if (isFinalRefusal(e)) {
+                        // Nothing this subscription can wait for changes this
+                        // answer, so drop the listeners that would ask again.
+                        this.refused = true;
+                        this.removeListeners();
+                    }
+                    throw e;
                 }
                 if (this.stopped) {
                     if (subscription.feeds.length > 0) {
@@ -238,4 +258,20 @@ export class WakingSubscription {
             this.asking = null;
         }
     }
+}
+
+/**
+ * True when the network's answer is one it will repeat for this reader, so
+ * asking again can only receive it a second time (issue #503): a structural
+ * denial, a refusal of the request, or an authentication challenge the
+ * connection's own reauthentication did not cure. A slow replicator, a dropped
+ * connection and a timed-out request are none of these, and the subscription
+ * still retries for them.
+ */
+function isFinalRefusal(error: unknown): boolean {
+    if (error instanceof DistributionDeniedError) {
+        return true;
+    }
+    return error instanceof HttpError
+        && (isRefusal(error) || isAuthenticationChallenge(error.statusCode));
 }

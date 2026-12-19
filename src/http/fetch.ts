@@ -117,6 +117,21 @@ export class FetchConnection implements HttpConnection {
         const controller = new AbortController();
         const signal = controller.signal;
         let closed = false;
+        // At most one reauthentication per stream, as `get` and `post` each
+        // make at most one. A second challenge after a fresh token means
+        // reauthenticating did not cure it, so opening the same URL again
+        // would only ask a third time.
+        let reauthenticated = false;
+
+        // Report a failure to the caller without letting a throwing handler
+        // take the loop with it.
+        const report = (err: Error) => {
+            try {
+                onError(err);
+            } catch (handlerError) {
+                Trace.error(handlerError);
+            }
+        };
 
         // Backoff that a disconnect can cut short. Without this the loop stays
         // parked in a timer for up to feedRefreshIntervalSeconds after the
@@ -173,6 +188,39 @@ export class FetchConnection implements HttpConnection {
                         // thrown here before carried neither status nor body,
                         // which left the two indistinguishable (issue #243).
                         const body = await this.readErrorBody(response);
+                        // An authentication challenge and a refusal both have a
+                        // defined end here, as they do on `get` and `post`
+                        // (issue #503). Reconnecting past either one asked the
+                        // replicator to repeat an answer it had already given,
+                        // for as long as the caller held the stream.
+                        if (isAuthenticationChallenge(response.status)) {
+                            if (!reauthenticated) {
+                                reauthenticated = true;
+                                const retry = await this.reauthenticate();
+                                if (closed) {
+                                    return;
+                                }
+                                if (retry) {
+                                    // Open again at once, with the headers the
+                                    // reauthentication produced, rather than
+                                    // backing off: the previous attempt failed
+                                    // for a credential that has since changed.
+                                    continue;
+                                }
+                            }
+                            report(new HttpError(
+                                responseReason(body, response.statusText, "Unknown error"),
+                                response.status,
+                                body));
+                            return;
+                        }
+                        if (response.status === 403) {
+                            // The replicator judged this reader and refused, so
+                            // it will answer the same way again. Carry its
+                            // reason from the body, as `get` does.
+                            report(new ForbiddenError(forbiddenReason(body, response.statusText), body));
+                            return;
+                        }
                         throw new HttpError(
                             responseReason(body, response.statusText, "Unknown error"),
                             response.status,
@@ -234,11 +282,7 @@ export class FetchConnection implements HttpConnection {
                     // so a failure to open one was invisible outside this
                     // closure: the loop reissued the same doomed URL forever
                     // with no signal anywhere that it would never succeed.
-                    try {
-                        onError(err as Error);
-                    } catch (handlerError) {
-                        Trace.error(handlerError);
-                    }
+                    report(err as Error);
                     if (closed) {
                         return;
                     }

@@ -670,23 +670,75 @@ private async postWithLimitedRetry(path: string, contentType: PostContentType, a
 |-------------|---------|--------|
 | `200` | Success | Process response |
 | `201` | Created | Success (empty response) |
-| `401` | Unauthorized | Reauthenticate and retry |
-| `403` | Forbidden | Fail immediately |
-| `407` | Proxy Authentication Required | Reauthenticate and retry |
-| `408` | Request Timeout | Map from `AbortError` |
-| `419` | Authentication Timeout | Reauthenticate and retry |
-| `4xx` | Client Error | Retry (if retryable) |
+| `401` | Unauthorized | Reauthenticate and try once more |
+| `403` | Forbidden | Raise `ForbiddenError`, carrying the body's reason |
+| `407` | Proxy Authentication Required | Reauthenticate and try once more |
+| `408` | Request Timeout | Retry with backoff (also mapped from `AbortError`) |
+| `419` | Authentication Timeout | Reauthenticate and try once more |
+| `429` | Too Many Requests | Retry with backoff |
+| Other `4xx` | Client Error | Raise `HttpError`; no retry |
 | `5xx` | Server Error | Retry with backoff |
+
+Only `408`, `429` and `5xx` are retried. Every other `4xx` is deterministic:
+the same request fails the same way, so retrying only delays the failure the
+caller needs to act on. `isRetryableStatus` and `isAuthenticationChallenge`
+(`src/http/errors.ts`) are the one statement of that rule, and everything that
+classifies a status reads them.
+
+#### What a refusal means for each request
+
+A replicator decides distribution per feed, and its answer depends on the
+denial code the distribution engine reached:
+
+| Engine code | `POST /feeds` (registration) | Stream | One page |
+|---|---|---|---|
+| success | 200, `authorized` | page | page |
+| `principal-excluded` | 200, `reactive` | empty, stays open | 403 |
+| `not-authenticated` | 401 | 401 | 401 |
+| `no-matching-rule`, `spec-more-restrictive-than-rule` | 403 | 403 | 403 |
+
+A *reactive* reader is one no rule names yet, although some rule has the feed's
+shape: a fact that names them would admit the feed, so the registration
+succeeds and the feed waits. A registration is refused only when some feed
+would never be admitted, so a client that will never be admitted learns so in
+one round trip.
+
+The client acts on each of those:
+
+- **A refused registration** (403) raises `DistributionDeniedError`, carrying
+  the replicator's reason and a structural diagnostic, whether a one-shot read
+  or a subscription made it. A subscription ends rather than waiting.
+- **A registration answered 401**, after the reauthentication `post` already
+  makes, reaches `query`, `queryRows` and `queryWithDiagnostics` as a
+  `not-authenticated` diagnostic, and those read the local graph as they do for
+  any auth state. It rejects the load of `subscribe` and of a kept-alive
+  `watch`, so the application can ask the user to log in.
+- **A stream answered 401** reauthenticates once and reopens at once with fresh
+  headers. A second 401, or a reauthentication that declines, reports the
+  `HttpError` and stops. **A stream answered 403** reports a `ForbiddenError`
+  and stops. Every other status reconnects as before, `404` and `5xx` among
+  them. A later `subscribe` to a feed whose stream stopped opens it again, so a
+  reader who logs in again receives it.
+- **A page answered 403**, or 401 after reauthentication, ends that feed's
+  fetch as an empty page ends it, with its bookmark unchanged. A reader can
+  lose access between the registration and a page, and a reactive feed is
+  registered before any rule names its reader, so neither fails the read.
 
 #### Error Response Handling
 
 ```typescript
 // Status code classification
 if (response.statusCode === 403) {
-    throw new Error(response.statusMessage); // Fail fast
+    // Carry the replicator's own reason from the body.
+    throw new ForbiddenError(forbiddenReason(response.response, response.statusMessage), response.response);
 }
 else if (response.statusCode >= 400) {
-    return { result: "retry", error: response.statusMessage }; // Retryable
+    return {
+        result: isRetryableStatus(response.statusCode) ? "retry" : "failure",
+        error: responseReason(response.response, response.statusMessage, "Unknown error"),
+        statusCode: response.statusCode,
+        body: response.response
+    };
 }
 ```
 

@@ -94,6 +94,25 @@ export function isAuthenticationChallenge(statusCode: number): boolean {
 }
 
 /**
+ * The statuses on which a feed stream stops rather than reconnecting
+ * (issue #503): the replicator refused this reader (403), or it challenged
+ * credentials, and `getStream` reauthenticates once before it gives up. Both
+ * are answers the replicator will repeat for the same reader, so another
+ * connection only asks the same question again.
+ *
+ * Every other status still reconnects, 404 and 5xx among them: a 404 means the
+ * replicator no longer holds the registration, which re-registering can cure,
+ * and a 5xx is transient by definition.
+ *
+ * `FetchConnection.getStream` stops on exactly these two, and `Subscriber`
+ * reads this to tell a stream that has stopped from one that is still backing
+ * off, rather than keeping a second copy of the list.
+ */
+export function isStreamTermination(statusCode: number): boolean {
+    return statusCode === 403 || isAuthenticationChallenge(statusCode);
+}
+
+/**
  * Did the replicator judge these facts and refuse them, or did the request
  * never reach a replicator that could judge them (issue #395)?
  *

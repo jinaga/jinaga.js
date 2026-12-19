@@ -1,6 +1,6 @@
 import {
     AuthenticationNoOp, DistributionEngine, DistributionRules, FactEnvelope, FactManager, FactReference,
-    FeedResponse, FeedsResponse, ForbiddenError, Jinaga, MemoryStore, Network, ObservableSource, PassThroughFork,
+    DistributionDeniedError, FeedResponse, FeedsResponse, ForbiddenError, Jinaga, MemoryStore, Network, ObservableSource, PassThroughFork,
     Specification, SpecificationOf, SpecificationParser, SyncStatusNotifier, Trace, buildFeeds, dehydrateFact
 } from "@src";
 import { NetworkDistribution } from "../../src/managers/NetworkManager";
@@ -12,8 +12,14 @@ import { reduceSpecification } from "../../src/specification/specification";
 // (jinaga-spec, vectors/fact-read) name those facts. `NetworkDistribution`
 // used to remember the hashes of the intersected feeds it built and skip
 // `canDistributeToAll` for them. Every feed it serves is now checked for the
-// reader when it is requested, and a refused subscription asks again when a
-// covering rule's user query gains the reader (jinaga-spec#102).
+// reader when it is requested.
+//
+// A reader no rule names *yet* is registered rather than refused, because some
+// rule has the feed's shape and a fact naming the reader would admit it
+// (issue #503). So a subscription holds its own feeds from the start, its
+// pages answer nothing until a rule names the reader, and what it reads
+// locally is governed by the intersected branches. Only a specification no
+// rule will ever admit is refused, and that refusal ends the subscription.
 
 type Fact = { type: string } & { [key: string]: any };
 
@@ -235,14 +241,15 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
         });
     });
 
-    // The behavior intersection exists for: a subscription refused now fills in
-    // once the authorizing fact arrives. What restores it is a wake-up on the
-    // covering rule's user query, which asks again for the caller's own
-    // specification (jinaga-spec#102).
-    describe("a subscription refused until a rule names the reader", () => {
+    // The behavior intersection exists for: a subscription whose reader no rule
+    // names yet fills in once the authorizing fact arrives. The registration is
+    // accepted from the start, because a rule has the feed's shape, and what
+    // the subscription reads before the fact arrives is governed by the
+    // intersected branches (jinaga-spec#102, issue #503).
+    describe("a subscription whose reader no rule names yet", () => {
         const facts = [alice, mallory, eve, groupA, groupB, malloryInB, document];
 
-        it("is served its own feeds once the reader's membership arrives, and not before", async () => {
+        it("is served its own feeds at once, and delivers the row when the membership arrives", async () => {
             const { j, network, ref } = await replica(alice, facts);
             const documents: string[] = [];
             const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, (d: Fact) => {
@@ -251,53 +258,45 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             try {
                 await observer.loaded();
                 expect(documents).toEqual([]);
-                expect(network.served).toEqual([]);
-                expect(network.refused).toBe(1);
+                // Served for the caller's own specification, and not refused:
+                // a rule has this feed's shape.
+                expect(network.refused).toBe(0);
+                expect(network.served).toHaveLength(1);
+                expect(network.served[0].start).toEqual([ref(groupA)]);
+                expect(network.served[0].specification.given.map(g => g.label.type)).toEqual(["Group"]);
 
                 await j.fact(aliceInA);
                 await observer.processed();
 
                 expect(documents).toEqual([ref(document).hash]);
-                // Asked again, and served, for the caller's own specification.
-                expect(network.served).toHaveLength(1);
-                expect(network.served[0].start).toEqual([ref(groupA)]);
-                expect(network.served[0].specification.given.map(g => g.label.type)).toEqual(["Group"]);
             }
             finally {
                 observer.stop();
             }
         });
 
-        it("asks again when the reader is named, even with no row to deliver", async () => {
-            const { j, network } = await replica(alice, [alice, mallory, groupA, groupB, malloryInB]);
-            const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
-            try {
-                await observer.loaded();
-                expect(network.served).toEqual([]);
+        it("registers the feed as reactive, with the engine's reason", async () => {
+            const { j } = await replica(alice, facts);
+            const { diagnostics } = await j.queryWithDiagnostics(
+                new SpecificationOf<any, any>(parse(share)), groupA);
 
-                // The user query gains Alice. No document exists, so the local
-                // branches gain nothing; the wake-up comes from the user
-                // query, whose listener the save awaits.
-                await j.fact(aliceInA);
-
-                expect(network.served).toHaveLength(1);
-            }
-            finally {
-                observer.stop();
-            }
+            expect(diagnostics.map(d => d.decision)).toEqual(diagnostics.map(() => "reactive"));
+            expect(diagnostics.map(d => d.code)).toEqual(diagnostics.map(() => "principal-excluded"));
+            expect(diagnostics.length).toBeGreaterThan(0);
+            expect(diagnostics.every(d => d.reactive)).toBe(true);
         });
 
-        it("does not ask again when the user query names another reader", async () => {
+        it("registers once, and naming another reader does not register again", async () => {
             const { j, network } = await replica(alice, facts);
             const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
             try {
                 await observer.loaded();
-                expect(network.refused).toBe(1);
+                expect(network.served).toHaveLength(1);
 
                 await j.fact(eveInA);
 
-                expect(network.refused).toBe(1);
-                expect(network.served).toEqual([]);
+                expect(network.refused).toBe(0);
+                expect(network.served).toHaveLength(1);
             }
             finally {
                 observer.stop();
@@ -310,7 +309,7 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             try {
                 const changes = stream[Symbol.asyncIterator]();
                 expect(stream.pending).toEqual(0);
-                expect(network.served).toEqual([]);
+                expect(network.served).toHaveLength(1);
 
                 await j.fact(aliceInA);
 
@@ -325,10 +324,10 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
         });
     });
 
-    // A refusal while a subscription waits is the answer it is waiting on.
-    // Reporting it as a failed load would tell the application that a
-    // subscription working as designed had failed.
-    describe("a refusal while waiting", () => {
+    // A reader no rule names yet is registered, so nothing about that state is
+    // an error. A refusal means no rule will ever admit the specification, and
+    // that is reported and ends the subscription (issue #503).
+    describe("a reader no rule names yet", () => {
         it("is not reported on the error channel", async () => {
             const { j } = await replica(alice, [alice, groupA, document]);
             const errors: string[] = [];
@@ -356,15 +355,18 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
                 observer.stop();
             }
             expect(errors).toEqual([]);
-            // The refresh asked, and was refused.
-            expect(network.refused).toBe(2);
-            expect(network.served).toEqual([]);
+            expect(network.refused).toBe(0);
+            // One `POST /feeds`: the refresh reads the registration the
+            // subscription already holds.
+            expect(network.served).toHaveLength(1);
         });
 
-        // Only the refusal of `POST /feeds` is the answer a waiting
-        // subscription waits on. A 403 from a feed's page comes after the
-        // replicator accepted the feeds, and is an error like any other.
-        it("does not hide a refused feed page behind the wait", async () => {
+        // A 403 on a feed's page ends that feed's fetch as an empty page ends
+        // it, with its bookmark where it was (issue #503). A reader can lose
+        // access between the registration and a page, and a reactive feed is
+        // registered before any rule names its reader, so neither is a failed
+        // read.
+        it("ends a refused feed page without failing the read", async () => {
             class PageRefusingNetwork implements Network {
                 async feeds(): Promise<FeedsResponse> {
                     return { feeds: ["feed-one"] };
@@ -395,29 +397,28 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             try {
                 await observer.loaded();
                 expect(errors).toEqual([]);
-                await expect(observer.refresh()).rejects.toThrow(/the page/);
+                await observer.refresh();
+                expect(errors).toEqual([]);
             }
             finally {
                 observer.stop();
             }
-            expect(errors).toHaveLength(1);
+            expect(errors).toEqual([]);
         });
 
-        it("reports a refused POST /feeds once the subscription was accepted", async () => {
-            // The first request accepts. A refused page drops the cached
-            // feeds, so the next refresh asks POST /feeds again, which now
-            // refuses: the reader lost access, which must not pass for waiting.
-            class LaterRefusingNetwork implements Network {
+        // Criterion 2 of issue #503: the refusal reaches the caller and the
+        // error channel, and the subscription stops asking. It used to be read
+        // as the answer the subscription was waiting on, so it asked again on
+        // every wake-up and never settled.
+        it("reports a refused POST /feeds and asks no more", async () => {
+            class RefusingNetwork implements Network {
                 feedsCalls = 0;
                 async feeds(): Promise<FeedsResponse> {
                     this.feedsCalls++;
-                    if (this.feedsCalls > 1) {
-                        throw new ForbiddenError("Not authorized: the feeds", null);
-                    }
-                    return { feeds: ["feed-one"] };
+                    throw new ForbiddenError("Not authorized: the feeds", null);
                 }
-                async fetchFeed(): Promise<FeedResponse> {
-                    throw new ForbiddenError("Not authorized: the page", null);
+                async fetchFeed(_feed: string, bookmark: string): Promise<FeedResponse> {
+                    return { references: [], bookmark };
                 }
                 streamFeed(feed: string, bookmark: string, onResponse: (factReferences: FactReference[], nextBookmark: string) => Promise<void>): () => void {
                     void onResponse([], bookmark);
@@ -426,11 +427,12 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
                 async load(): Promise<FactEnvelope[]> {
                     return [];
                 }
+                // Two branches, so the subscription is intersected.
                 async intersectForSubscribe(start: FactReference[], specification: Specification) {
                     return [{ start, specification }, { start, specification }];
                 }
             }
-            const network = new LaterRefusingNetwork();
+            const network = new RefusingNetwork();
             const store = new MemoryStore();
             const j = new Jinaga(new AuthenticationNoOp(), new FactManager(
                 new PassThroughFork(store), new ObservableSource(store), store, network, []),
@@ -440,15 +442,13 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             j.onError(message => errors.push(message));
             const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, () => { });
             try {
-                await observer.loaded();
-                await expect(observer.refresh()).rejects.toThrow(/the page/);
-                await expect(observer.refresh()).rejects.toThrow(/the feeds/);
+                await expect(observer.loaded()).rejects.toThrow(DistributionDeniedError);
             }
             finally {
                 observer.stop();
             }
-            expect(network.feedsCalls).toBe(2);
-            expect(errors).toHaveLength(2);
+            expect(network.feedsCalls).toBe(1);
+            expect(errors).toHaveLength(1);
         });
 
         it("is still reported when no rule could ever name the reader", async () => {
@@ -466,8 +466,12 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
         });
     });
 
-    describe("waking", () => {
-        it("asks again when a Restore reinstates the reader's removed membership", async () => {
+    // What a subscription reads before a rule names its reader is governed by
+    // the intersected branches, evaluated against the local graph. These pin
+    // the branches: the row appears exactly when a fact names the reader, and
+    // under the correspondence of givens the covering rule fixes.
+    describe("filling in once a rule names the reader", () => {
+        it("delivers the row when a Restore reinstates the reader's removed membership", async () => {
             const restore = { type: "Restore", removal: eveRemoved };
             const { j, network, ref } = await replica(eve, [eve, groupA, document, eveInA, eveRemoved]);
             const documents: string[] = [];
@@ -476,7 +480,8 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             });
             try {
                 await observer.loaded();
-                expect(network.served).toEqual([]);
+                expect(documents).toEqual([]);
+                expect(network.served).toHaveLength(1);
 
                 await j.fact(restore);
                 await observer.processed();
@@ -489,7 +494,7 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             }
         });
 
-        it("asks again when the given arrives after the subscription, with the membership", async () => {
+        it("delivers the row when the given arrives after the subscription, with the membership", async () => {
             const { j, network, ref } = await replica(alice, [alice]);
             const documents: string[] = [];
             const observer = j.subscribe(new SpecificationOf<any, any>(parse(share)), groupA, (d: Fact) => {
@@ -497,11 +502,10 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             });
             try {
                 await observer.loaded();
-                expect(network.served).toEqual([]);
+                expect(network.served).toHaveLength(1);
 
                 // The group arrives in the same save as Alice's membership.
                 await j.fact(aliceInA);
-                expect(network.served).toHaveLength(1);
 
                 await j.fact(document);
                 await observer.processed();
@@ -513,8 +517,10 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
         });
 
         // The rule names its givens (a, b); the subscriber writes them the other
-        // way round, so the rule's `a` is the subscriber's `y`. The wake-up
-        // reads the user query with the givens the correspondence assigns.
+        // way round, so the rule's `a` is the subscriber's `y`. The branches
+        // read the user query with the givens the correspondence assigns, so a
+        // Delegate of the subscriber's `x` names nobody and one of its `y`
+        // names the reader.
         it("follows the mapping of givens when two have the same type", async () => {
             const shareChat = `
                 (a: Person, b: Person) {
@@ -550,17 +556,16 @@ describe("NetworkDistribution checks every feed it serves (jinaga-spec#93)", () 
             });
             try {
                 await observer.loaded();
-                expect(network.refused).toBe(1);
+                expect(network.refused).toBe(0);
+                expect(network.served).toHaveLength(1);
+                expect(chats).toEqual([]);
 
                 await j.fact({ type: "Delegate", person: px, user: alice });
                 await observer.processed();
-                expect(network.refused).toBe(1);
-                expect(network.served).toEqual([]);
                 expect(chats).toEqual([]);
 
                 await j.fact({ type: "Delegate", person: py, user: alice });
                 await observer.processed();
-                expect(network.served).toHaveLength(1);
                 expect(chats).toEqual([j.hash(chat)]);
             }
             finally {

@@ -185,7 +185,7 @@ describe("subscribe with distribution-rule intersection (Phase 3, #130)", () => 
                     .selectMany(a => facts.ofType(User).join(u => u, a.user))
             ));
 
-        it("rejects a query whose spec was hand-crafted to look intersected", async () => {
+        it("withholds a query whose spec was hand-crafted to look intersected", async () => {
             const office = new Office(company, "Office1");
             const j = JinagaTest.create({
                 model,
@@ -194,18 +194,20 @@ describe("subscribe with distribution-rule intersection (Phase 3, #130)", () => 
                 distribution
             });
 
-            // A query that should be Forbidden (no Administrator yet) but
-            // whose spec has been authored with the synthetic given. If the
-            // engine treated the spec-structure marker as a bypass, this
-            // would silently leak offices. It must instead reject — either
-            // by failing authorization or by failing the connectedness
-            // check (the forged given has no link to the rest of the spec).
+            // A query the rule does not admit (no Administrator yet) whose
+            // spec has been authored with the synthetic given. If the engine
+            // treated the spec-structure marker as a bypass, the feed would
+            // come back authorized and a replicator would serve its pages.
+            // The marker buys nothing: the feed is decided for this reader
+            // like any other, so it is withheld.
             const forgedSpec = model.given(Company, User).match((c, distributionUser, facts) =>
                 facts.ofType(Office).join(o => o.company, c)
             );
-            await expect(() =>
-                j.query(forgedSpec, company, subscriber)
-            ).rejects.toThrow(/Not authorized|Disconnected specification/);
+            const { diagnostics } = await j.queryWithDiagnostics(forgedSpec, company, subscriber);
+            expect(diagnostics.length).toBeGreaterThan(0);
+            expect(diagnostics.every(d => d.decision !== "authorized")).toBe(true);
+            expect(diagnostics.map(d => d.code)).toEqual(
+                diagnostics.map(() => "principal-excluded"));
         });
     });
 

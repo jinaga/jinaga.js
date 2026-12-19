@@ -1,4 +1,4 @@
-import { HttpError } from "../http/errors";
+import { HttpError, isStreamTermination } from "../http/errors";
 import { Network } from "../managers/NetworkManager";
 import { Storage, FactEnvelope, FactReference, saveAndNotify, takeBookmark } from "../storage";
 import { Trace } from "../util/trace";
@@ -11,6 +11,14 @@ export class Subscriber {
   private timer: NodeJS.Timer | undefined;
   private reject: ((reason?: any) => void) | undefined;
   private reregistering: boolean = false;
+  /**
+   * The stream reported an answer the replicator will repeat, so it stopped
+   * for good (issue #503). The refresh interval must not reopen it: a
+   * connection the replicator refused answers the same way every interval.
+   * A new subscription to the feed does reopen it, because the reader may have
+   * logged in again since.
+   */
+  private terminal: boolean = false;
 
   constructor(
     private readonly feed: string,
@@ -24,12 +32,25 @@ export class Subscriber {
      * Subscriber can still be constructed without one; a subscription that has
      * no way to re-register simply keeps its old retry behavior.
      */
-    private readonly reregisterFeed?: () => Promise<void>
+    private readonly reregisterFeed?: () => Promise<void>,
+    /**
+     * Report a stream that stopped for good to the application, once this
+     * subscription has already delivered an answer (issue #503). Before the
+     * first answer the failure rejects `start()` instead, which is the caller
+     * that is still waiting on it; after it there is no such caller, so the
+     * error would otherwise be logged and nothing more.
+     */
+    private readonly reportError?: (err: Error) => void
   ) {}
 
+  /**
+   * Count one more holder, and report whether the caller has to `start()` the
+   * stream: it is the first holder, or the stream stopped for good while
+   * earlier holders still held the feed.
+   */
   addRef() {
     this.refCount++;
-    return this.refCount === 1;
+    return this.refCount === 1 || this.terminal;
   }
 
   release() {
@@ -38,6 +59,10 @@ export class Subscriber {
   }
 
   async start(): Promise<void> {
+    // Cleared before the first await, so that a second caller arriving while
+    // this one restarts a stopped stream does not start it again.
+    this.stopStreaming();
+    this.terminal = false;
     this.bookmark = await this.store.loadBookmark(this.feed);
     try {
       await new Promise<void>((resolve, reject) => {
@@ -46,6 +71,11 @@ export class Subscriber {
         // Refresh the connection at the configured interval.
         this.disconnect = this.connectToFeed(resolve, reject);
         this.timer = setInterval(() => {
+          // A terminal answer can arrive before the timer it stops is
+          // assigned, so the guard is here as well as in `stopStreaming`.
+          if (this.terminal) {
+            return;
+          }
           if (this.disconnect) {
             this.disconnect();
           }
@@ -59,6 +89,21 @@ export class Subscriber {
   }
 
   stop() {
+    this.stopStreaming();
+    // If the start() promise is still pending (no successful response yet),
+    // reject it so the awaiting caller is not permanently suspended.
+    if (!this.resolved && this.reject) {
+      this.reject(new Error('Subscriber stopped before first successful connection'));
+      this.reject = undefined;
+    }
+  }
+
+  /**
+   * Stop streaming this feed, leaving `start()` to be settled by the caller.
+   * `stop()` releases the subscription this way, and a terminal answer takes
+   * the same path with the real error in hand.
+   */
+  private stopStreaming() {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
@@ -66,12 +111,6 @@ export class Subscriber {
     if (this.disconnect) {
       this.disconnect();
       this.disconnect = undefined;
-    }
-    // If the start() promise is still pending (no successful response yet),
-    // reject it so the awaiting caller is not permanently suspended.
-    if (!this.resolved && this.reject) {
-      this.reject(new Error('Subscriber stopped before first successful connection'));
-      this.reject = undefined;
     }
   }
 
@@ -116,6 +155,27 @@ export class Subscriber {
       // that had been running a while could never take it.
       if (err instanceof HttpError && err.statusCode === 404) {
         this.reregister();
+        return;
+      }
+      // The stream stops on a refusal and on an authentication challenge it
+      // could not cure, so there is no retry left to wait for (issue #503).
+      // Logging it and returning, as every other error here is, left
+      // `subscribe` never settling when the refusal came before the first
+      // answer, and told the application nothing when it came after.
+      if (err instanceof HttpError && isStreamTermination(err.statusCode)) {
+        // The refresh interval would otherwise reopen the stream and collect
+        // the same answer every interval, which is the unbounded retry this
+        // change exists to end, moved one layer up.
+        this.terminal = true;
+        this.stopStreaming();
+        if (!this.resolved && this.reject) {
+          const reject = this.reject;
+          this.reject = undefined;
+          reject(err);
+        }
+        else if (this.reportError) {
+          this.reportError(err);
+        }
       }
     }, this.refreshIntervalSeconds);
   }
