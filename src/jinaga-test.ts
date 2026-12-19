@@ -25,6 +25,21 @@ export type JinagaTestConfig = {
   distribution?: (d: DistributionRules) => DistributionRules,
   user?: {},
   device?: {},
+  /**
+   * Facts that exist before the test starts, saved without authorization.
+   *
+   * With `distribution` set these belong to the simulated replicator: the test
+   * client holds one only once an authorized feed has delivered it. Without
+   * `distribution` there is one graph, and they are in it.
+   */
+  replicatorState?: {}[],
+  /**
+   * Facts the test client already holds, as an app part way through its life
+   * holds what it saved or received earlier. They are not copied to the
+   * simulated replicator.
+   */
+  clientState?: {}[],
+  /** An alias for `replicatorState`. Setting both is refused. */
   initialState?: {}[],
   purgeConditions?: (p: PurgeConditions) => PurgeConditions,
   feedRefreshIntervalSeconds?: number,
@@ -40,11 +55,12 @@ export type JinagaTestConfig = {
    * another implementation of `Storage`, the way the storage conformance kit
    * runs one suite against several stores (issue #252).
    *
-   * Supplying this together with a non-empty `initialState` requires
+   * Supplying this together with state that this store receives requires
    * `createAsync`, because `create` cannot await the save; `create` refuses
-   * the combination rather than dropping the result (issue #274). `create`
-   * still accepts the factory on its own, for a suite that seeds its facts
-   * through the instance.
+   * the combination rather than dropping the result (issue #274). That state is
+   * `clientState`, and also `replicatorState` when there is no `distribution`.
+   * `create` still accepts the factory on its own, for a suite that seeds its
+   * facts through the instance.
    *
    * The factory itself is synchronous, unlike the conformance kit's
    * `StorageFactory`, because `create` is synchronous and both entry points
@@ -57,7 +73,7 @@ export type JinagaTestConfig = {
 
 export class JinagaTest {
   static create(config: JinagaTestConfig) {
-    // `create` cannot await the save, so a supplied store carrying initial
+    // `create` cannot await the save, so a supplied store receiving seeded
     // state is a misuse (issue #274): a store whose writes complete
     // asynchronously returns an instance that does not hold the state yet, and
     // a save that fails is detached from this call site — an unhandled
@@ -65,13 +81,13 @@ export class JinagaTest {
     // lands in. Refuse it here, where the caller can see it. The factory is
     // opt-in as of issue #252, so no caller predating it is affected.
     //
-    // Only where the supplied store is the one that receives the seed. With
-    // distribution rules the seed goes to the replicator's own `MemoryStore`,
-    // which applies writes synchronously, and the supplied store receives none
-    // of it (issue #230), so there is nothing here for `create` to get wrong.
-    // Resolved before the factory runs, so a refusal builds no store.
+    // Only where the supplied store is the one that receives the state. With
+    // distribution rules `replicatorState` goes to the replicator's own
+    // `MemoryStore`, which applies writes synchronously (issue #230). Resolved
+    // before the factory runs, so a refusal builds no store.
     const replicatorStore = this.createReplicatorStore(config);
-    if (config.store && !replicatorStore && config.initialState && config.initialState.length > 0) {
+    const seeds = this.seeds(config, replicatorStore);
+    if (config.store && seeds.client && seeds.client.length > 0) {
       throw new Error("JinagaTest.create cannot save initial state into a store from the `store` factory, because it does not await the save. Use JinagaTest.createAsync instead.");
     }
     const store = this.createStore(config);
@@ -82,10 +98,13 @@ export class JinagaTest {
     // What reaches the save from here is the default `MemoryStore`, or a
     // supplied store with an empty `initialState`. A rejection from either
     // should not happen, but must not escape as an unhandled rejection, so
-    // report it. A *synchronous* throw is untouched: `saveInitialState` is not
+    // report it. A *synchronous* throw is untouched: `save` is not
     // `async`, so it propagates out of `create` before there is a promise to
     // attach this handler to.
-    this.saveInitialState(config, replicatorStore ?? store).catch(error => Trace.error(error));
+    this.save(seeds.client, store).catch(error => Trace.error(error));
+    if (replicatorStore) {
+      this.save(seeds.replicator, replicatorStore).catch(error => Trace.error(error));
+    }
     return this.assemble(config, store, replicatorStore);
   }
 
@@ -95,9 +114,13 @@ export class JinagaTest {
    * asynchronously.
    */
   static async createAsync(config: JinagaTestConfig): Promise<Jinaga> {
-    const store = this.createStore(config);
     const replicatorStore = this.createReplicatorStore(config);
-    await this.saveInitialState(config, replicatorStore ?? store);
+    const seeds = this.seeds(config, replicatorStore);
+    const store = this.createStore(config);
+    await this.save(seeds.client, store);
+    if (replicatorStore) {
+      await this.save(seeds.replicator, replicatorStore);
+    }
     return this.assemble(config, store, replicatorStore);
   }
 
@@ -109,8 +132,8 @@ export class JinagaTest {
    * The simulated replicator's own graph, or `null` when there is no
    * replicator to simulate (issue #230).
    *
-   * With distribution rules set the harness is two peers, so the seeded facts
-   * belong to the replicator: the test client starts with none of them and
+   * With distribution rules set the harness is two peers, so `replicatorState`
+   * belongs to the replicator: the test client starts with none of them and
    * holds only the facts it saves and the facts an authorized feed delivers.
    * That is what lets a test say what a deployed client receives, rather than
    * reading facts the rules withhold out of a store that is both peers' at
@@ -123,12 +146,38 @@ export class JinagaTest {
     return config.distribution ? new MemoryStore() : null;
   }
 
+  /**
+   * Which facts seed which graph. Without a simulated replicator the client's
+   * graph is the only one, so it receives both.
+   */
+  private static seeds(config: JinagaTestConfig, replicatorStore: Storage | null) {
+    const replicator = this.replicatorState(config);
+    const client = config.clientState;
+    if (replicatorStore) {
+      return { client, replicator };
+    }
+    // An empty list is still saved, so that a failing store reports itself.
+    const both = replicator || client
+      ? [...(replicator ?? []), ...(client ?? [])]
+      : undefined;
+    return { client: both, replicator: undefined };
+  }
+
+  private static replicatorState(config: JinagaTestConfig): {}[] | undefined {
+    if (config.replicatorState && config.initialState) {
+      throw new Error("JinagaTest takes replicatorState or its alias initialState, not both.");
+    }
+    return config.replicatorState ?? config.initialState;
+  }
+
   private static assemble(config: JinagaTestConfig, store: Storage, replicatorStore: Storage | null) {
     const observableSource = new ObservableSource(store, {
       listenerTimeoutMs: config.listenerTimeoutMs
     });
     const syncStatusNotifier = new SyncStatusNotifier();
-    const authentication = this.createAuthentication(config, store);
+    // A replicator checks authorization against its own graph, so a fact it
+    // holds is an existing predecessor rather than one this user is creating.
+    const authentication = this.createAuthentication(config, replicatorStore ?? store);
     const network = this.createNetwork(config, replicatorStore ?? store);
     const fork = this.createFork(store, network);
     const purgeConditions = this.createPurgeConditions(config);
@@ -162,15 +211,19 @@ export class JinagaTest {
   // `MemoryStore` path as much as any other. Returning the promise instead
   // keeps those throws propagating out of `create` as they always have.
   static saveInitialState(config: JinagaTestConfig, store: Storage): Promise<void> {
-    if (config.initialState) {
-      const dehydrate = new Dehydration();
-      config.initialState.forEach(obj => dehydrate.dehydrate(obj));
-      return store.save(dehydrate.factRecords().map(f => <FactEnvelope>{
-        fact: f,
-        signatures: []
-      })).then(() => { });
+    return this.save(this.replicatorState(config), store);
+  }
+
+  private static save(state: {}[] | undefined, store: Storage): Promise<void> {
+    if (!state) {
+      return Promise.resolve();
     }
-    return Promise.resolve();
+    const dehydrate = new Dehydration();
+    state.forEach(obj => dehydrate.dehydrate(obj));
+    return store.save(dehydrate.factRecords().map(f => <FactEnvelope>{
+      fact: f,
+      signatures: []
+    })).then(() => { });
   }
 
   static createAuthentication(config: JinagaTestConfig, store: Storage): Authentication {

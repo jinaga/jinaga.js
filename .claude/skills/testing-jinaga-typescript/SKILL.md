@@ -30,14 +30,27 @@ expect(titles).toEqual(["Draft outline"]);
 ```
 
 `JinagaTest.create` also accepts `authorization`, `distribution`, `user`
-(the identity the client acts as), `device`, and `initialState` (an array
-of facts saved directly, bypassing authorization — useful for seeding facts
-the test isn't itself trying to prove get created).
+(the identity the client acts as), `device`, `replicatorState` and
+`clientState`. Both are arrays of facts saved directly, bypassing
+authorization, for facts the test isn't itself trying to prove get created.
 
-With `distribution` set, the harness is two peers and `initialState` seeds
-the *simulated replicator*, not the test client. The client then holds a
-seeded fact only once an authorized feed has delivered it, so a read that a
-rule withholds comes back empty rather than returning the seeded fact.
+With `distribution` set, the harness is two peers. `replicatorState` seeds
+the *simulated replicator*: the client holds one of those facts only once an
+authorized feed has delivered it, so a read that a rule withholds comes back
+empty. A write may still name them as predecessors, because authorization is
+checked against the replicator's graph. `clientState` seeds what the client
+already holds, as an app part way through its life does, and is not copied to
+the replicator. Without `distribution` there is one graph and both seed it.
+`initialState` is an alias for `replicatorState`.
+
+```typescript
+const j = await JinagaTest.createAsync({
+    model, authorization, distribution,
+    user: reader,
+    replicatorState: [published],   // exists, not yet delivered
+    clientState: [post],            // the app already has this
+});
+```
 
 ## Test authorization and distribution, not just the happy path
 
@@ -63,14 +76,14 @@ it("rejects a query from a user the share rule doesn't cover", async () => {
     const j = JinagaTest.create({
         model, authorization, distribution,
         user: stranger,
-        initialState: [owner, new Project(owner, new Date())],
+        replicatorState: [owner, new Project(owner, new Date())],
     });
     await expect(j.query(projectsByUser, owner)).rejects.toThrow();
 });
 ```
 
-Seed the *other* party's facts via `initialState`, not by authoring them as
-the test's own user — `initialState` bypasses authorization, so it can hold
+Seed the *other* party's facts via `replicatorState`, not by authoring them as
+the test's own user — `replicatorState` bypasses authorization, so it can hold
 facts the test's own identity isn't allowed to create. A component's
 reactive `useSpecification` read never proves a distribution denial the way
 a direct `j.query()` rejection does — see `integrating-jinaga-react`.
