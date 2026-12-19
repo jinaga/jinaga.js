@@ -291,6 +291,39 @@ export function detectDisconnectedSpecification(specification: Specification): v
     }
 }
 
+/**
+ * Refuse a specification some descendant of which is not connected, asking
+ * nothing of its feeds: clause 1 above alone
+ * (jinaga-spec's `isConnectedEach`, `JinagaSpec/Connected.lean`).
+ *
+ * This is what a distribution rule's user query is held to. It is run as
+ * written and never cut into feeds (`Specification.isRunnable`,
+ * `JinagaSpec/Content.lean`), so a feed of it that would be a product costs
+ * nothing, and clause 2 does not apply to it.
+ */
+export function detectDisconnectedDescendants(specification: Specification): void {
+    const disconnection = findDisconnectedDescendant(specification);
+    if (disconnection) {
+        throw new DisconnectedSpecificationError(describeDisconnection(specification, disconnection));
+    }
+}
+
+/**
+ * A feed joins the matches it holds and the givens they use, with the filters
+ * of its negative conditions dropped: it is not the product of two chains
+ * (jinaga-spec's `isJoined`, `JinagaSpec/Connected.lean`).
+ *
+ * This is clause 2 above, asked of one feed. A read is refused when any of
+ * its feeds fails it, because the reader asked for every one of them. A
+ * distribution rule keeps the feeds that pass and drops the rest
+ * (`Rule.feeds`, `JinagaSpec/Content.lean`), because nothing asked for a
+ * feed it would never establish.
+ */
+export function isJoined(feed: Specification): boolean {
+    return componentsOf(asFeed(feed.given, feed.matches.map(paths))).components.length <= 1 &&
+        componentsOf(asFeed(feed.given, feed.matches)).components.length <= 1;
+}
+
 /** Where a specification breaks: the clause that refuses it, and the labels on either side. */
 type Disconnection =
     | { clause: "descendant"; index: number; components: string[][]; types: Map<string, string> }
@@ -298,10 +331,13 @@ type Disconnection =
     | { clause: "filter"; components: string[][]; types: Map<string, string> };
 
 function findDisconnection(specification: Specification): Disconnection | undefined {
+    return findDisconnectedDescendant(specification) ?? findUnjoinedFeed(specification);
+}
+
+/** Clause 1: each descendant of the placed form, as a feed of the givens its matches use, is connected. */
+function findDisconnectedDescendant(specification: Specification): Disconnection | undefined {
     const specifications = descendants(withDistinctLabels(placeGivens(specification)));
 
-    // Clause 1: each descendant of the placed form, as a feed of the givens
-    // its matches use, is connected.
     for (let index = 0; index < specifications.length; index++) {
         const descendant = specifications[index];
         const { components, types } = componentsOf(asFeed(descendant.given, descendant.matches));
@@ -309,8 +345,11 @@ function findDisconnection(specification: Specification): Disconnection | undefi
             return { clause: "descendant", index, components, types };
         }
     }
+    return undefined;
+}
 
-    // Clause 2: every feed is joined, so no feed is the product of two chains.
+/** Clause 2: every feed is joined, so no feed is the product of two chains. */
+function findUnjoinedFeed(specification: Specification): Disconnection | undefined {
     for (const feed of feedsOf(specification)) {
         const dropped = componentsOf(asFeed(feed.given, feed.matches.map(paths)));
         const whole = componentsOf(asFeed(feed.given, feed.matches));

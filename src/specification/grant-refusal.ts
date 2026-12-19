@@ -7,7 +7,16 @@ import { validateSpecification, wellFormedErrors } from "./specification-validat
 import { detectDisconnectedSpecification } from "./UnionFind";
 
 export class MisplacedGrantError extends Invalid {
-    constructor(message: string) {
+    constructor(
+        message: string,
+        /**
+         * Which of the two writings below the specification breaks. A
+         * distribution rule reports it, because jinaga-spec's loader
+         * distinguishes the two (`RuleRefusal.grantAfter` and `.grantInside`,
+         * `JinagaSpec/Content.lean`).
+         */
+        public readonly refusal: "grantAfter" | "grantInside"
+    ) {
         super(message);
         this.name = "MisplacedGrantError";
     }
@@ -41,11 +50,23 @@ export class MisplacedGrantError extends Invalid {
  * so neither is checked.
  */
 export function detectMisplacedGrants(specification: Specification): void {
-    const form = feedForm(specification);
-    if (grantWrittenAfter(form) === undefined && grantInsideCondition(form) === undefined) {
-        return;
+    const refusal = misplacedGrantRefusal(specification);
+    if (refusal) {
+        throw new MisplacedGrantError(refusal.message, refusal.clause);
     }
-    throw new MisplacedGrantError(describeRefusal(specification));
+}
+
+/**
+ * Which of the two writings above a specification breaks, and the refusal that
+ * names it, or null if it breaks neither. {@link detectMisplacedGrants} throws
+ * it as a {@link MisplacedGrantError} carrying the clause.
+ */
+export function misplacedGrantRefusal(specification: Specification): { clause: "grantAfter" | "grantInside"; message: string } | null {
+    const form = feedForm(specification);
+    const clause = grantWrittenAfter(form) !== undefined ? "grantAfter" as const
+        : grantInsideCondition(form) !== undefined ? "grantInside" as const
+        : undefined;
+    return clause === undefined ? null : { clause, message: describeRefusal(specification) };
 }
 
 /*

@@ -21,6 +21,21 @@ type FieldValue = string | number | boolean;
 export class SpecificationParser {
     private offset: number = 0;
 
+    /**
+     * Whether a match the parser reads must be rooted by a path condition
+     * written first.
+     *
+     * A read is refused for an unrooted match where the text enters, so that
+     * the author hears of it in a unit test rather than from a replicator. A
+     * distribution rule's specifications are read without that check and
+     * refused by the loader instead (`refuseRule`, jinaga-spec's
+     * `Rule.check`), which names the clause jinaga-spec names: `notRooted`
+     * for the share specification, and `userNotBound` for the user query,
+     * whose unrooted match means the rule names nobody rather than that the
+     * rule is malformed.
+     */
+    private rootedMatchesRequired: boolean = true;
+
     constructor(
         private readonly input: string
     ) { }
@@ -290,7 +305,7 @@ export class SpecificationParser {
             throw new Invalid(`The name '${unknown.name}' has already been used`);
         }
         this.expect("[");
-        if (this.continues("]")) {
+        if (this.rootedMatchesRequired && this.continues("]")) {
             throw new Invalid(`The match for '${unknown.name}' has no conditions`);
         }
         const conditions: Condition[] = [];
@@ -298,9 +313,11 @@ export class SpecificationParser {
             conditions.push(this.parseCondition(unknown, labels));
         }
         const match = { unknown, conditions };
-        const error = matchStructureError(match);
-        if (error) {
-            throw new Invalid(error);
+        if (this.rootedMatchesRequired) {
+            const error = matchStructureError(match);
+            if (error) {
+                throw new Invalid(error);
+            }
         }
         return match;
     }
@@ -560,18 +577,52 @@ export class SpecificationParser {
     }
 
     private parseConnectedSpecification(): Specification {
-        const given = this.parseGiven();
-        const { matches, labels } = this.parseMatches(given.map(g => g.label));
-        const projection = this.parseProjection(labels);
-        const specification = { given, matches, projection };
+        const specification = this.parseUncheckedSpecification();
         // A specification whose labels fall into more than one connected
         // component has no meaning: a store handed one builds the product of
         // its components. Refuse it here, where the text enters, rather than
-        // leaving each store to invent an answer. Every caller of the parser
-        // is covered: client queries, and the specifications in authorization
-        // rules, distribution rules and purge conditions.
+        // leaving each store to invent an answer. This covers a client query,
+        // and the specifications in authorization rules and purge conditions.
+        // A distribution rule's specifications are read by
+        // `parseRuleSpecification` instead.
         detectDisconnectedSpecification(specification);
         return specification;
+    }
+
+    private parseUncheckedSpecification(): Specification {
+        const given = this.parseGiven();
+        const { matches, labels } = this.parseMatches(given.map(g => g.label));
+        const projection = this.parseProjection(labels);
+        return { given, matches, projection };
+    }
+
+    /**
+     * Parse one of a distribution rule's specifications: its share
+     * specification or its user query.
+     *
+     * A rule is held to the loader's check rather than to a read's
+     * (`refuseRule`, jinaga-spec's `Rule.check`, `JinagaSpec/Content.lean`),
+     * so the checks a read gets here are left to it. Two differences follow.
+     *
+     * A rule's share specification need not be connected as written. Its
+     * feeds are cut from its feed form and the products among them dropped
+     * (`Rule.feeds`), because a rule asks for no feed: it establishes the ones
+     * it can serve. A read asks for every one of its feeds, so a product
+     * among them still refuses it.
+     *
+     * A rule's matches need not be rooted here. The loader refuses an
+     * unrooted one, naming `notRooted` or `userNotBound` as jinaga-spec does,
+     * which a parse error would not.
+     */
+    parseRuleSpecification(): Specification {
+        const required = this.rootedMatchesRequired;
+        this.rootedMatchesRequired = false;
+        try {
+            return this.parseUncheckedSpecification();
+        }
+        finally {
+            this.rootedMatchesRequired = required;
+        }
     }
 
     parseDeclaration(knownFacts: Declaration): Declaration {
@@ -624,11 +675,11 @@ export class SpecificationParser {
         this.expect("{");
         while (!this.consume("}")) {
             this.expect("share");
-            const specification = this.parseConnectedSpecification();
+            const specification = this.parseRuleSpecification();
             this.expect("with");
             let user: Specification | null = null;
             if (!this.consume("everyone")) {
-                user = this.parseConnectedSpecification();
+                user = this.parseRuleSpecification();
             }
             distributionRules = DistributionRules.combine(distributionRules, specification, user);
         }

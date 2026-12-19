@@ -30,6 +30,7 @@
     "test": "npx tsc --noEmit --project tsconfig.test.json && jest",
     "vectors": "tsc --project tsconfig.vectors.json && node dist-vectors/test/vectors/cli.js",
     "conformance:content": "tsc --project tsconfig.vectors.json && node dist-vectors/test/conformance/content-vectors.js",
+    "conformance:rules": "tsc --project tsconfig.vectors.json && node dist-vectors/test/conformance/rule-vectors.js",
     "test:watch": "jest --watch"
   },
   "dependencies": {
