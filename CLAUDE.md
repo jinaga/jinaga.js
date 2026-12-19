@@ -67,11 +67,13 @@ A change in behavior needs a regression test that fails before the change and pa
 
 ## Conformance vectors
 
-[jinaga-spec](https://github.com/jinaga/jinaga-spec) states the well-formedness check, `splitBeforeFirstSuccessor` and the inverses of a specification in Lean, proves them, and generates conformance vectors from the definitions. The `conformance` job in `main.yml` runs that repository's three runners against this checkout at the jinaga-spec commit named in `conformance/jinaga-spec.ref`.
+[jinaga-spec](https://github.com/jinaga/jinaga-spec) states the well-formedness check, `splitBeforeFirstSuccessor` and the inverses of a specification in Lean, proves them, and generates conformance vectors from the definitions. The `conformance` job in `main.yml` runs that repository's three runners against this checkout at the jinaga-spec commit named in `conformance/jinaga-spec.ref`. A fourth runner lives in this repository and is not yet wired into that job.
 
 `ports/typescript/run-vectors.ts` compares the split's head and tail, checks that `AuthorizationRules` refuses a rule exactly when its tail reads the given, and compares `wellFormedErrors` against each well-formedness vector.
 
 `ports/typescript/run-inverse-vectors.ts` runs the inverse vectors. Each carries a specification, a graph, the givens, the facts that arrive, the rows gained and lost, and the proven inverses. It requires that `MemoryStore` read those inverses to exactly the vector's candidate rows, so it gates this library's evaluation of a specification rather than its inversion of one. It also checks `src/specification/inverse-candidates.ts` against the proven inverses, skipping that while the file is absent, and reports — without failing — the vectors on which today's `invertSpecification` misses a change.
+
+`test/conformance/content-vectors.ts`, in *this* repository, runs the content vectors against `boundErrors`. A content read answers 400 exactly when the reader's proof is not bound (RR-1, jinaga-spec's `Proof.bound`), so each read step of each vector states whether `boundErrors` must refuse that proof. It also runs the context-chain vectors against `rootedErrors`, the rootedness clause `boundErrors` reads, because no content vector catches a rootedness check that refuses more than `isRootedDeep` does. jinaga-spec's own content runner drives its reference store rather than this library, which is why this one lives here. **The `conformance` job does not run it**, because adding a step to a workflow file needs a push the night shift cannot make; run it by hand with the command below until that step is added, and read a green `conformance` job as covering three vector sets rather than four.
 
 `ports/typescript/run-feed-vectors.ts` runs the feed vectors. It requires that this library's `buildFeeds` give each vector's `grantFeeds`, the feeds a replicator serves, structurally and in order; that a replica holding what they deliver, with predecessors, read each vector's results, its child specifications' included; and that they send exactly the vector's `grantSends`. Where a feed a replicator would serve is not joined, this library must refuse the specification instead.
 
@@ -85,7 +87,13 @@ JINAGA_JS=/path/to/jinaga.js npm run inverse
 JINAGA_JS=/path/to/jinaga.js npm run feeds
 ```
 
-To move the pin, write the new jinaga-spec commit to `conformance/jinaga-spec.ref` as a full 40-character SHA, and run all three runners locally at it. The workflow reads the pin from that file and refuses anything but a full SHA, so moving it needs no edit to `main.yml`. A failing vector means this library and the specification disagree: change the library, or report the disagreement against jinaga-spec. Never edit a vector to match.
+The content vectors run from this repository instead, naming that same checkout:
+
+```
+npm run conformance:content -- /path/to/jinaga-spec
+```
+
+To move the pin, write the new jinaga-spec commit to `conformance/jinaga-spec.ref` as a full 40-character SHA, and run all four runners locally at it. The workflow reads the pin from that file and refuses anything but a full SHA, so moving it needs no edit to `main.yml`. A failing vector means this library and the specification disagree: change the library, or report the disagreement against jinaga-spec. Never edit a vector to match.
 
 ## Feed vectors this library emits
 

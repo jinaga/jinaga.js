@@ -29,6 +29,7 @@
     "prepublishOnly": "npm run clean && npm run build && npm run test",
     "test": "npx tsc --noEmit --project tsconfig.test.json && jest",
     "vectors": "tsc --project tsconfig.vectors.json && node dist-vectors/test/vectors/cli.js",
+    "conformance:content": "tsc --project tsconfig.vectors.json && node dist-vectors/test/conformance/content-vectors.js",
     "test:watch": "jest --watch"
   },
   "dependencies": {
