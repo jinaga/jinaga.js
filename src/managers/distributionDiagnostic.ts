@@ -94,8 +94,12 @@ const structuralDenialCodes: readonly DistributionDenialCode[] = ['no-matching-r
  * True when a denial code is one of those. A decision need not carry a code at
  * all — the replicator may report the pending case without one — and an absent
  * code claims nothing about the shapes, so it is not structural.
+ *
+ * Exported so that a caller reading the engine's own output classifies a code
+ * against this one list rather than restating it (issue #503). `NetworkManager`
+ * does, to decide which refusal the in-process network raises.
  */
-function isStructuralCode(code: ReportedDenialCode | undefined): boolean {
+export function isStructuralDenialCode(code: ReportedDenialCode | undefined): boolean {
     return code !== undefined && (structuralDenialCodes as readonly string[]).includes(code);
 }
 
@@ -136,7 +140,7 @@ function isRecognizedCode(code: ReportedDenialCode | undefined): boolean {
 export function isPendingAuthorization(decision: FeedDecision): boolean {
     return decision.decision === 'reactive'
         && isRecognizedCode(decision.code)
-        && !isStructuralCode(decision.code);
+        && !isStructuralDenialCode(decision.code);
 }
 
 /**
@@ -269,7 +273,7 @@ export function toSettledDiagnostic(
 export function isStructuralDenial(diagnostic: DistributionDiagnostic): boolean {
     return !diagnostic.reactive
         && isFeedDecisionKind(diagnostic.decision)
-        && isStructuralCode(diagnostic.code);
+        && isStructuralDenialCode(diagnostic.code);
 }
 
 /**

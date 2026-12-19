@@ -1,5 +1,6 @@
 import { Authentication } from "./authentication/authentication";
 import { dehydrateReference, Dehydration, HashMap, hashSymbol, hydrate, hydrateFromTree, lookupHash } from './fact/hydrate';
+import { HttpError, isAuthenticationChallenge } from './http/errors';
 import { SyncStatus, SyncStatusNotifier } from './http/web-client';
 import { DistributionDeniedError, DistributionDiagnostic, isStructuralDenial, toDistributionDiagnostics } from './managers/distributionDiagnostic';
 import { FactManager } from './managers/factManager';
@@ -146,6 +147,50 @@ export class Jinaga {
     }
 
     /**
+     * Register the specification's feeds for a read, and report what came back
+     * as diagnostics (issue #503).
+     *
+     * A read has a local graph to answer from, so the two answers that are auth
+     * states rather than authoring errors leave it able to answer:
+     *
+     * - A **refused registration** carries its diagnostic on the
+     *   `DistributionDeniedError` rather than in a decision, so it is reported
+     *   on the instance hook here and then propagates. Without this a
+     *   structural denial raised by the registration itself would reach the
+     *   caller without ever reaching the hook that exists to report it.
+     * - A registration answered **401**, after the reauthentication `post`
+     *   already made, becomes a `not-authenticated` diagnostic and the read
+     *   goes on against the local graph. Nothing was registered, so the
+     *   diagnostic names no feed: there is none to correlate it with. A
+     *   subscription has no such answer, so the same challenge rejects its
+     *   load.
+     */
+    private async readDiagnostics(references: FactReference[], specification: Specification): Promise<DistributionDiagnostic[]> {
+        const specificationText = describeSpecification(specification, 0);
+        try {
+            const decisions = await this.factManager.fetch(references, specification);
+            return toDistributionDiagnostics('query', specificationText, decisions);
+        }
+        catch (e) {
+            if (e instanceof DistributionDeniedError) {
+                this.emitDistributionDiagnostics(e.diagnostics);
+                throw e;
+            }
+            if (e instanceof HttpError && isAuthenticationChallenge(e.statusCode)) {
+                return [{
+                    operation: 'query',
+                    specification: specificationText,
+                    decision: 'denied',
+                    code: 'not-authenticated',
+                    reactive: false,
+                    reason: e.message
+                }];
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Log the user in and return a fact that represents their identity.
      * This method is only valid in the browser.
      * 
@@ -225,12 +270,7 @@ export class Jinaga {
         }
 
         const references = given.map(g => this.prepareFactReference(g));
-        const decisions = await this.factManager.fetch(references, innerSpecification);
-        const diagnostics = toDistributionDiagnostics(
-            'query',
-            describeSpecification(innerSpecification, 0),
-            decisions
-        );
+        const diagnostics = await this.readDiagnostics(references, innerSpecification);
         this.emitDistributionDiagnostics(diagnostics);
         // Fail loudly, by default, for a structural denial (a missing rule or a
         // spec narrowed past its rule) that provably never self-heals. A
@@ -294,12 +334,7 @@ export class Jinaga {
         }
 
         const references = given.map(g => this.prepareFactReference(g));
-        const decisions = await this.factManager.fetch(references, innerSpecification);
-        const diagnostics = toDistributionDiagnostics(
-            'query',
-            describeSpecification(innerSpecification, 0),
-            decisions
-        );
+        const diagnostics = await this.readDiagnostics(references, innerSpecification);
         this.emitDistributionDiagnostics(diagnostics);
         // Same contract as `query`: a structural denial provably never
         // self-heals, so a silent empty result would hide the mis-authored
@@ -348,15 +383,10 @@ export class Jinaga {
         }
 
         const references = given.map(g => this.prepareFactReference(g));
-        const decisions = await this.factManager.fetch(references, innerSpecification);
+        const diagnostics = await this.readDiagnostics(references, innerSpecification);
         const projectedResults = await this.factManager.read(references, innerSpecification);
         const extracted = extractResults(projectedResults, innerSpecification.projection);
         Trace.counter("facts_loaded", extracted.totalCount);
-        const diagnostics = toDistributionDiagnostics(
-            'query',
-            describeSpecification(innerSpecification, 0),
-            decisions
-        );
         // Also drive the always-on instance hook so a caller that registered
         // `onDistributionDiagnostic` sees these alongside the correlated return
         // value, exactly as it would for a plain `query`.

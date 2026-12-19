@@ -42,6 +42,9 @@ describe("multi-given distribution rules", () => {
     expect(result).toHaveLength(1);
   });
 
+  // A rule has this feed's shape, so a replicator registers it and reports the
+  // reader's verdict rather than refusing the read (issue #503). What the rule
+  // withholds is the feed's pages, which it refuses one at a time.
   it("should reject a non-administrator querying the administrator status", async () => {
     const specification = model.given(Company, User).match((c, user, facts) =>
       facts.ofType(Administrator)
@@ -55,8 +58,8 @@ describe("multi-given distribution rules", () => {
       distribution
     });
 
-    await expect(() => j.query(specification, company, adminUser))
-      .rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, company, adminUser);
+    expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
   it("should reject when no user is logged in", async () => {
@@ -72,7 +75,7 @@ describe("multi-given distribution rules", () => {
       distribution
     });
 
-    await expect(() => j.query(specification, company, adminUser))
-      .rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, company, adminUser);
+    expect(diagnostics.map(d => d.code)).toEqual(["not-authenticated"]);
   });
 });

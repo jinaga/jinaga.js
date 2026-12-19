@@ -1,6 +1,16 @@
 import { JinagaTest, Trace, User } from "@src";
 import { Blog, Comment, Post, Publish, distribution, model } from "../blogModel";
 
+// A replicator refuses a read outright only when no rule will ever admit one
+// of its feeds. A feed some rule has the shape of, which this reader is simply
+// not named by, is registered and answered `reactive`, and its pages are
+// refused one at a time (issue #503). So a read like that reports the verdict
+// instead of rejecting, and the test reads the verdict.
+//
+// Under `JinagaTest` one store is both the client's and the replicator's, so
+// the rows a real client would never have received are already in it. The
+// decision is therefore what says a rule withholds them, and it is what these
+// tests assert.
 describe("distribution rules", () => {
   Trace.off();
 
@@ -18,7 +28,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(undefined);
-    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics.map(d => d.code)).toEqual(["not-authenticated"]);
   });
 
   // No rule feed has the form of this feed: the published-posts rule's feed
@@ -68,7 +79,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(reader);
-    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
   // No rule feed has the form of this feed: the published-posts rule's feed
@@ -118,7 +130,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(undefined);
-    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics.map(d => d.code)).toEqual(["not-authenticated"]);
   });
 
   it("should not permit reader to access all comments", async () => {
@@ -128,7 +141,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(reader);
-    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
   it("should not permit commenter to access all comments", async () => {
@@ -138,7 +152,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(commenter);
-    await expect(() => j.query(specification, blog)).rejects.toThrow("Not authorized");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
   it("should permit commenter to access their own comments", async () => {

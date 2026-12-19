@@ -630,10 +630,10 @@ class RowObserver<U> {
      * exactly as `ObserverImpl` does before it subscribes.
      *
      * Without this a specification authorized only through an intersected rule
-     * reports `reactive` and delivers nothing (issue #279), or is refused
-     * outright by the in-process engine. With it the authorization pattern
-     * becomes part of the specification, so the stream starts empty and the
-     * inverse engine delivers the backlog if an authorizing fact arrives.
+     * reports `reactive` and delivers nothing (issue #279), over HTTP and in
+     * process alike (issue #503). With it the authorization pattern becomes
+     * part of the specification, so the stream starts empty and the inverse
+     * engine delivers the backlog if an authorizing fact arrives.
      *
      * Each rule that applies becomes its own branch, and the branches are ORed:
      * a row authorized by any of them is delivered. A row authorized by more

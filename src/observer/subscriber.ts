@@ -1,4 +1,4 @@
-import { HttpError } from "../http/errors";
+import { HttpError, isStreamTermination } from "../http/errors";
 import { Network } from "../managers/NetworkManager";
 import { Storage, FactEnvelope, FactReference, saveAndNotify, takeBookmark } from "../storage";
 import { Trace } from "../util/trace";
@@ -24,7 +24,15 @@ export class Subscriber {
      * Subscriber can still be constructed without one; a subscription that has
      * no way to re-register simply keeps its old retry behavior.
      */
-    private readonly reregisterFeed?: () => Promise<void>
+    private readonly reregisterFeed?: () => Promise<void>,
+    /**
+     * Report a stream that stopped for good to the application, once this
+     * subscription has already delivered an answer (issue #503). Before the
+     * first answer the failure rejects `start()` instead, which is the caller
+     * that is still waiting on it; after it there is no such caller, so the
+     * error would otherwise be logged and nothing more.
+     */
+    private readonly reportError?: (err: Error) => void
   ) {}
 
   addRef() {
@@ -116,6 +124,22 @@ export class Subscriber {
       // that had been running a while could never take it.
       if (err instanceof HttpError && err.statusCode === 404) {
         this.reregister();
+        return;
+      }
+      // The stream stops on a refusal and on an authentication challenge it
+      // could not cure, so there is no retry left to wait for (issue #503).
+      // Logging it and returning, as every other error here is, left
+      // `subscribe` never settling when the refusal came before the first
+      // answer, and told the application nothing when it came after.
+      if (err instanceof HttpError && isStreamTermination(err.statusCode)) {
+        if (!this.resolved && this.reject) {
+          const reject = this.reject;
+          this.reject = undefined;
+          reject(err);
+        }
+        else if (this.reportError) {
+          this.reportError(err);
+        }
       }
     }, this.refreshIntervalSeconds);
   }

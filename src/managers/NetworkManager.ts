@@ -1,6 +1,7 @@
-import { DistributionEngine, DistributionIntersectionBranch } from "../distribution/distribution-engine";
-import { ForbiddenError } from "../http/errors";
+import { DistributionDenialCode, DistributionEngine, DistributionIntersectionBranch, isDistributionDenialCode } from "../distribution/distribution-engine";
+import { ForbiddenError, HttpError, isAuthenticationChallenge } from "../http/errors";
 import { FeedDecision, FeedResponse, FeedsResponse } from "../http/messages";
+import { DistributionDeniedError, DistributionDiagnostic, isStructuralDenialCode } from "./distributionDiagnostic";
 import { Subscriber } from "../observer/subscriber";
 import { describeDeclaration, describeSpecification } from "../specification/description";
 import { buildFeeds } from "../specification/feed-builder";
@@ -52,9 +53,14 @@ export interface Network {
      *
      * The branches are evaluated locally only. A subscriber that receives
      * intersected branches still asks `feeds` for its own specification and
-     * givens, which this network decides as it decides any other request; a
-     * `ForbiddenError` then leaves the subscription waiting, and it asks again
-     * when a branch's `userQuery` gains or loses the reader.
+     * givens, which this network decides as it decides any other request. A
+     * reader no rule names yet is registered, and its feeds answer nothing
+     * until a rule names it, so the subscription holds them from the start
+     * rather than waiting to be let in (issue #503). A refusal of that
+     * registration is final: no rule will admit the reader, so it ends the
+     * subscription rather than leaving it waiting. The branches still drive
+     * what the subscription reads locally, and the wake-ups on a branch's
+     * `userQuery` still ask again for a reader a rule has since named.
      */
     intersectForSubscribe?(start: FactReference[], specification: Specification): Promise<DistributionIntersectionBranch[]>;
 }
@@ -86,15 +92,31 @@ export class NetworkNoOp implements Network {
  * The in-process replicator `JinagaTest` and in-process replicas use. Every
  * feed it answers passes `canDistributeToAll` for this reader, on the store as
  * it is when the request arrives, as a replicator's feed endpoint decides each
- * page. A refusal is a `ForbiddenError`, the
- * error a replicator's 403 raises over HTTP.
+ * page.
+ *
+ * It answers each request the way a replicator built on jinaga-server#354
+ * answers it, so a test shows a developer what their application will receive
+ * (issue #503). The engine's code for the whole specification decides:
+ *
+ * | Engine code | `feeds` (registration) | stream | one page |
+ * |---|---|---|---|
+ * | success | every feed, `authorized` | empty response | empty page |
+ * | `principal-excluded` | every feed, `reactive` | empty response | `ForbiddenError` |
+ * | `not-authenticated` | `HttpError` 401 | `HttpError` 401 | `HttpError` 401 |
+ * | structural | `ForbiddenError` | `ForbiddenError` | `ForbiddenError` |
+ *
+ * A reader no rule names yet is registered rather than refused, because some
+ * rule has the feed's shape and a fact that names the reader would admit it.
+ * Only a specification no rule will ever admit is refused outright, which
+ * `NetworkManager` raises to the application as the same
+ * `DistributionDeniedError` a replicator's 403 raises.
  *
  * Nothing is exempt. An intersected specification, which `intersectForSubscribe`
  * builds, has feeds no rule covers -- the lifted user query's own feeds among
  * them -- and those hold facts no rule shares with the reader
  * (`removals-beside-a-shared-feed`). Its branches are for the subscriber to
  * evaluate locally; what a subscriber asks this network for is its own
- * specification, which is refused until a rule's user query names the reader.
+ * specification.
  */
 export class NetworkDistribution implements Network {
     private feedCache = new FeedCache();
@@ -110,11 +132,40 @@ export class NetworkDistribution implements Network {
             ...map,
             [given.label.name]: start[index]
         }), {} as ReferencesByName);
-        await this.authorize(feeds, namedStart);
-        // The in-process engine either authorizes (returns the feed hashes) or
-        // throws above; it does not surface per-feed decisions. Diagnostics
-        // originate from the real replicator's `POST /feeds` response.
-        return { feeds: this.feedCache.addFeeds(feeds, namedStart) };
+        const whole = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
+        if (whole.type === 'failure' && whole.code === 'not-authenticated') {
+            throw unauthenticated(whole.reason);
+        }
+        if (whole.type === 'failure' && isStructuralDenialCode(whole.code)) {
+            throw refused(whole.reason);
+        }
+        const hashes = this.feedCache.addFeeds(feeds, namedStart);
+        // Every feed is registered. Each one's own verdict says whether it is
+        // delivering now or waiting for a rule to name the reader, which is
+        // what the per-feed decisions of a `POST /feeds` response report.
+        const perFeed = whole.type === 'success'
+            ? []
+            : whole.perFeed;
+        // Keyed by the feed hash the engine itself reports, not by position:
+        // two structurally identical feeds collapse to one registration, so a
+        // position in `feeds` does not index `hashes`.
+        const decisions: FeedDecision[] = hashes.map(hash => {
+            const failure = perFeed.find(f => f.feed === hash);
+            if (!failure) {
+                return {
+                    feed: hash,
+                    decision: 'authorized',
+                    reason: 'Distribution is authorized for the current user.'
+                };
+            }
+            return {
+                feed: hash,
+                decision: 'reactive',
+                code: failure.code,
+                reason: failure.reason
+            };
+        });
+        return { feeds: hashes, decisions };
     }
 
     async fetchFeed(feed: string, bookmark: string): Promise<FeedResponse> {
@@ -137,9 +188,19 @@ export class NetworkDistribution implements Network {
             onError(new Error(`Feed ${feed} not found`));
             return () => { };
         }
-        this.authorize([feedObject.feed], feedObject.namedStart)
-            .then(() => {
-                // Pretend that we are at the end of the feed.
+        this.distributionEngine.canDistributeToAll([feedObject.feed], feedObject.namedStart, this.user)
+            .then(result => {
+                if (result.type === 'failure' && result.code === 'not-authenticated') {
+                    onError(unauthenticated(result.reason));
+                    return;
+                }
+                if (result.type === 'failure' && !isPrincipalExcluded(result.code)) {
+                    onError(refused(result.reason));
+                    return;
+                }
+                // Authorized, or waiting for a rule to name the reader. A
+                // replicator holds such a stream open and sends nothing, so
+                // this answers as the end of the feed and reports nothing.
                 onResponse([], bookmark);
             })
             .catch(err => {
@@ -160,10 +221,33 @@ export class NetworkDistribution implements Network {
     private async authorize(feeds: Specification[], namedStart: ReferencesByName): Promise<void> {
         const canDistribute = await this.distributionEngine.canDistributeToAll(feeds, namedStart, this.user);
         if (canDistribute.type === 'failure') {
-            const reason = `Not authorized: ${canDistribute.reason}`;
-            throw new ForbiddenError(reason, reason);
+            if (canDistribute.code === 'not-authenticated') {
+                throw unauthenticated(canDistribute.reason);
+            }
+            throw refused(canDistribute.reason);
         }
     }
+}
+
+/** The refusal a replicator's 403 raises, carrying the engine's full reason. */
+function refused(reason: string): ForbiddenError {
+    const text = `Not authorized: ${reason}`;
+    return new ForbiddenError(text, text);
+}
+
+/** The challenge a replicator's 401 raises, carrying the engine's full reason. */
+function unauthenticated(reason: string): HttpError {
+    const text = `Not authenticated: ${reason}`;
+    return new HttpError(text, 401, text);
+}
+
+/**
+ * True when this feed is withheld only because no rule names the reader *yet*.
+ * A fact that names them admits it, so the feed is registered and reported
+ * `reactive` rather than refused.
+ */
+function isPrincipalExcluded(code: DistributionDenialCode): boolean {
+    return code === 'principal-excluded';
 }
 
 /**
@@ -179,28 +263,56 @@ function validateFeedTimeout(feedTimeoutMs: number | undefined) {
 }
 
 /**
- * The replicator refused the `POST /feeds` of a subscription waiting for a rule
- * to name its reader. Raised only on that request, so that a 403 from a feed's
- * page or from `/load`, after `/feeds` accepted, is still an error.
+ * The one mapping of a refused registration, whichever network answered
+ * (issue #503). A replicator refuses `POST /feeds` only when some feed would
+ * never be admitted, however many facts arrive and whoever logs in, so it
+ * reports the same structural denial the in-process engine raises, and an
+ * application receives the same error from both.
+ *
+ * `operation` names the request that was refused as the entry point tells it:
+ * a registration that reads once (`query`) or one that holds its feeds
+ * (`subscribe`). A `watch` makes one or the other, so the diagnostic names the
+ * request rather than the API that made it.
+ *
+ * The status alone does not say which of the two structural codes applied, so
+ * the code defaults to `no-matching-rule`: the weaker claim, and the one that
+ * holds whenever the other does. A body that names a structural code is
+ * carried through as the replicator sent it.
  */
-class FeedsRefused extends Error {
-    constructor(readonly refusal: ForbiddenError) {
-        super(refusal.message);
-        this.name = 'FeedsRefused';
-        Object.setPrototypeOf(this, FeedsRefused.prototype);
-    }
+function registrationDenied(
+    refusal: ForbiddenError,
+    operation: DistributionDiagnostic['operation'],
+    specification: Specification
+): DistributionDeniedError {
+    return new DistributionDeniedError([{
+        operation,
+        specification: describeSpecification(specification, 0),
+        decision: 'denied',
+        code: structuralCodeOf(refusal.body),
+        reactive: false,
+        reason: refusal.message
+    }]);
 }
 
-async function refusedAsNull<T>(operation: Promise<T>): Promise<T | null> {
-    try {
-        return await operation;
-    }
-    catch (e) {
-        if (e instanceof FeedsRefused) {
-            return null;
+function structuralCodeOf(body: unknown): DistributionDenialCode {
+    if (body !== null && typeof body === 'object') {
+        const code = (body as Record<string, unknown>).code;
+        if (typeof code === 'string' && isDistributionDenialCode(code) && isStructuralDenialCode(code)) {
+            return code;
         }
-        throw e;
     }
+    return 'no-matching-rule';
+}
+
+/**
+ * True when a feed's page was answered by a replicator that judged this reader
+ * rather than by one that could not answer: it refused (403), or it challenged
+ * credentials that the connection's own reauthentication did not cure. The
+ * page is empty for this reader as it stands, which is not a failed fetch.
+ */
+function isRefusedPage(error: unknown): boolean {
+    return error instanceof HttpError
+        && (error.statusCode === 403 || isAuthenticationChallenge(error.statusCode));
 }
 
 class LoadBatch {
@@ -481,17 +593,6 @@ export class NetworkManager {
     }
 
     /**
-     * Fetch as `fetch` does, for a subscription that waits for a rule to name
-     * its reader. A refusal of its `POST /feeds` (`ForbiddenError`) is the
-     * answer it is waiting on, not a failed load: it resolves to `null` and reaches neither the
-     * load-error channel nor the caller as an error. Every other error is
-     * reported as `fetch` reports it.
-     */
-    async fetchUnlessRefused(start: FactReference[], specification: Specification): Promise<FeedDecision[] | null> {
-        return await this.trackLoad(() => refusedAsNull(this.fetchFeeds(start, specification, true)));
-    }
-
-    /**
      * Ask the replicator again: drop the cached `POST /feeds` response for this
      * start and specification, then fetch as `fetch` does (issue #394).
      *
@@ -512,9 +613,9 @@ export class NetworkManager {
         return await this.trackLoad(() => this.fetchFeeds(start, specification));
     }
 
-    private async fetchFeeds(start: FactReference[], specification: Specification, waiting = false): Promise<FeedDecision[]> {
+    private async fetchFeeds(start: FactReference[], specification: Specification): Promise<FeedDecision[]> {
         const reducedSpecification = reduceSpecification(specification);
-        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification, waiting);
+        const { feeds, decisions } = await this.getFeedsFromCache(start, reducedSpecification, 'query');
 
         // Fork to fetch from each feed.
         const promises = feeds.map(feed => {
@@ -571,24 +672,13 @@ export class NetworkManager {
         return await this.trackLoad(() => this.subscribeToFeeds(start, specification, feedTimeoutMs));
     }
 
-    /**
-     * Subscribe as `subscribe` does, for a subscription that waits for a rule
-     * to name its reader. A refusal (`ForbiddenError`) resolves to `null` and
-     * is not reported on the load-error channel, as `fetchUnlessRefused`
-     * explains; every other error is.
-     */
-    async subscribeUnlessRefused(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds | null> {
-        validateFeedTimeout(feedTimeoutMs);
-        return await this.trackLoad(() => refusedAsNull(this.subscribeToFeeds(start, specification, feedTimeoutMs, true)));
-    }
-
-    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number, waiting = false): Promise<CachedFeeds> {
+    private async subscribeToFeeds(start: FactReference[], specification: Specification, feedTimeoutMs?: number): Promise<CachedFeeds> {
         const reducedSpecification = reduceSpecification(specification);
         const deadline: FeedDeadline | undefined = feedTimeoutMs === undefined
             ? undefined
             : { at: Date.now() + feedTimeoutMs, timeoutMs: feedTimeoutMs };
         const { feeds, decisions } = await this.withDeadline(
-            this.getFeedsFromCache(start, reducedSpecification, waiting), deadline,
+            this.getFeedsFromCache(start, reducedSpecification, 'subscribe'), deadline,
             "register the feeds for a subscription");
 
         const subscribers = feeds.map(feed => {
@@ -608,7 +698,8 @@ export class NetworkManager {
                     }
                 };
                 subscriber = new Subscriber(feed, this.network, this.store, notify, this.feedRefreshIntervalSeconds,
-                    () => this.reregisterFeed(feed));
+                    () => this.reregisterFeed(feed),
+                    err => this.notifyLoadError(err));
                 this.subscribers.set(feed, subscriber);
             }
             return subscriber;
@@ -674,11 +765,20 @@ export class NetworkManager {
     }
 
     /**
-     * `waiting` marks the request of a subscription that waits for a rule to
-     * name its reader: a refusal of this request, and only of this one, is then
-     * raised as `FeedsRefused` for `refusedAsNull` to recognize.
+     * Register the specification's feeds, mapping a refusal once for every
+     * caller (issue #503).
+     *
+     * A 403 means no rule will ever admit some feed of this specification, so
+     * it is raised as the `DistributionDeniedError` a structural denial raises
+     * from the decisions of an accepted registration. It used to be read as
+     * "wait for a rule to name the reader", which left a subscription waiting
+     * on an answer that had already arrived.
+     *
+     * Every other failure, an authentication challenge among them, is raised as
+     * the network reported it; `fetchFeeds` and `subscribeToFeeds` differ on
+     * what a challenge means for their caller.
      */
-    private async getFeedsFromCache(start: FactReference[], specification: Specification, waiting = false): Promise<CachedFeeds> {
+    private async getFeedsFromCache(start: FactReference[], specification: Specification, operation: DistributionDiagnostic['operation']): Promise<CachedFeeds> {
         const hash = getSpecificationHash(start, specification);
         const entry = this.feedsCache.get(hash);
         if (entry) {
@@ -689,8 +789,8 @@ export class NetworkManager {
             response = await this.network.feeds(start, specification);
         }
         catch (e) {
-            if (waiting && e instanceof ForbiddenError) {
-                throw new FeedsRefused(e);
+            if (e instanceof ForbiddenError) {
+                throw registrationDenied(e, operation, specification);
             }
             throw e;
         }
@@ -744,7 +844,7 @@ export class NetworkManager {
             // Drop the cached response first so getFeedsFromCache actually
             // reaches the replicator instead of returning the stale entry.
             this.feedsCache.delete(hash);
-            await this.getFeedsFromCache(entry.start, entry.specification);
+            await this.getFeedsFromCache(entry.start, entry.specification, 'subscribe');
         }
     }
 
@@ -756,7 +856,24 @@ export class NetworkManager {
                 this.fetchCount++;
                 let decremented = false;
                 try {
-                    const { references: factReferences, bookmark: nextBookmark } = await this.network.fetchFeed(feed, bookmark);
+                    let page: FeedResponse;
+                    try {
+                        page = await this.network.fetchFeed(feed, bookmark);
+                    }
+                    catch (e) {
+                        if (isRefusedPage(e)) {
+                            // A reader can lose access between the
+                            // registration and a page, and a reactive feed is
+                            // registered before any rule names its reader
+                            // (issue #503). Either way this feed has nothing to
+                            // give right now, so the fetch ends here as an
+                            // empty page ends it, with the bookmark where it
+                            // was: a later fetch asks from the same position.
+                            break;
+                        }
+                        throw e;
+                    }
+                    const { references: factReferences, bookmark: nextBookmark } = page;
 
                     if (factReferences.length === 0) {
                         // The peer has looked as far as `nextBookmark` and found

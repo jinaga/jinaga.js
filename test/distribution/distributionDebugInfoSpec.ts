@@ -1,6 +1,9 @@
 import { JinagaTest, Trace, User } from "@src";
 import { Blog, Comment, Post, distribution, model } from "../blogModel";
 
+// The engine's debug text reaches a developer on the feed's decision, which is
+// where a read that is registered and answered `reactive` reports its verdict
+// (issue #503). It used to arrive on the error a refused registration threw.
 describe("distribution debug information", () => {
   Trace.off();
 
@@ -27,20 +30,17 @@ describe("distribution debug information", () => {
       distribution
     });
 
-    try {
-      await j.query(specification, blog);
-      fail("Expected query to throw 'Not authorized' error");
-    } catch (error: any) {
-      expect(error.message).toContain("Not authorized");
-      expect(error.message).toContain("The user does not match");
-      
-      // Check for enhanced debug information that should be present in test mode
-      expect(error.message).toContain("Expected hashes:");
-      expect(error.message).toContain("User hash:");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics).toHaveLength(1);
+    const reason = diagnostics[0].reason;
+    expect(reason).toContain("The user does not match");
 
-      // Verify the user fact contains the reader's hash
-      expect(error.message).toContain(j.hash(reader));
-    }
+    // Check for enhanced debug information that should be present in test mode
+    expect(reason).toContain("Expected hashes:");
+    expect(reason).toContain("User hash:");
+
+    // Verify the user fact contains the reader's hash
+    expect(reason).toContain(j.hash(reader));
   });
 
   it("should include matching set information when available", async () => {
@@ -64,19 +64,16 @@ describe("distribution debug information", () => {
       distribution
     });
 
-    try {
-      await j.query(specification, blog);
-      fail("Expected query to throw 'Not authorized' error");
-    } catch (error: any) {
-      expect(error.message).toContain("Not authorized");
-      expect(error.message).toContain("The user does not match");
-      
-      // Verify that detailed debug information is present
-      expect(error.message).toContain("Expected hashes:");
-      expect(error.message).toContain("User hash:");
+    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(diagnostics).toHaveLength(1);
+    const reason = diagnostics[0].reason;
+    expect(reason).toContain("The user does not match");
 
-      // Verify the user fact contains the reader's information
-      expect(error.message).toContain(j.hash(reader));
-    }
+    // Verify that detailed debug information is present
+    expect(reason).toContain("Expected hashes:");
+    expect(reason).toContain("User hash:");
+
+    // Verify the user fact contains the reader's information
+    expect(reason).toContain(j.hash(reader));
   });
 });
