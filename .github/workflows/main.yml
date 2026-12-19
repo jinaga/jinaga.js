@@ -41,8 +41,10 @@ jobs:
   # (head, tail and the tailReadsGiven refusal), the well-formedness check, and
   # the inverse vectors, whose proven inverses this checkout's MemoryStore must
   # read to exactly the expected candidates, and the feed vectors, which a
-  # replica of this checkout's feeds must read. jinaga-spec does not check out
-  # jinaga.js, so this job is the only automated check that the two agree. The
+  # replica of this checkout's feeds must read. Two runners in this repository
+  # add the content vectors and the distribution rule verdicts. jinaga-spec does
+  # not check out jinaga.js, so this job is the only automated check that the two
+  # agree. The
   # spec is pinned so that its changes reach this build only when the pin
   # moves; see "Conformance vectors" in CLAUDE.md.
   conformance:
@@ -68,6 +70,8 @@ jobs:
       - name: Run conformance vectors
         run: |
           npm ci
+          npm run conformance:content -- jinaga-spec
+          npm run conformance:rules -- jinaga-spec
           cd jinaga-spec/ports/typescript
           npm ci
           JINAGA_JS="$GITHUB_WORKSPACE" npm run vectors

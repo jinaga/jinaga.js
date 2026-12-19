@@ -25,12 +25,7 @@ import { SpecificationParser } from "../../src/specification/specification-parse
  * repository cannot change, and none of them drives this library's loader. So
  * this runner lives here, beside the pin it reads, and takes a jinaga-spec
  * checkout as an argument: `npm run conformance:rules -- /path/to/jinaga-spec`.
- *
- * **The `conformance` job in `main.yml` does not run it**, although that job
- * already checks jinaga-spec out at the pin for the other runners, so a green
- * run of it covers three vector sets rather than five. The step was written
- * and the push refused: the night shift's token may not write a workflow file.
- * Run this by hand until that step is added.
+ * The `conformance` job in `main.yml` runs it.
  */
 
 /** A rule of a vector: its text, and the refusal jinaga-spec's loader gives it. */

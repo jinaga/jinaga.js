@@ -18,10 +18,9 @@ import { Specification } from "../../src/specification/specification";
  * jinaga-spec's own runners live in its `ports/typescript/`, which this
  * repository cannot change, and none of them drives this library's view of
  * RR-1. So this runner lives here, beside the pin it reads, and takes a
- * jinaga-spec checkout as an argument. The `conformance` job in `main.yml`
- * already makes such a checkout and runs the other three runners against it;
- * until a step is added there for this one, run it by hand:
- * `npm run conformance:content -- /path/to/jinaga-spec`.
+ * jinaga-spec checkout as an argument:
+ * `npm run conformance:content -- /path/to/jinaga-spec`. The `conformance` job
+ * in `main.yml` runs it.
  */
 
 /**
