@@ -57,16 +57,20 @@ export interface ContentOptions<T> {
  * The media type of a content-bearing fact type, as given to
  * {@link ContentOptions.mediaType}: a constant that every object of the type
  * has, or a field of the fact, optionally limited to a list.
+ *
+ * The two arms are mutually exclusive, mirroring
+ * {@link MediaTypeDeclaration}, so a caller cannot name a constant and a field
+ * in one literal and have the constant silently win.
  */
 export type MediaTypeOptions<T> =
-    { constant: string } |
-    { field: OptionalStringFieldOf<T, keyof T>, allowed?: readonly string[] };
+    { constant: string, field?: never, allowed?: never } |
+    { field: OptionalStringFieldOf<T, keyof T>, allowed?: readonly string[], constant?: never };
 
 function mediaTypeDeclarationOf<T>(options: MediaTypeOptions<T> | undefined): MediaTypeDeclaration | undefined {
     if (options === undefined) {
         return undefined;
     }
-    if ("constant" in options) {
+    if (options.constant !== undefined) {
         return { constant: options.constant };
     }
     return options.allowed === undefined ?

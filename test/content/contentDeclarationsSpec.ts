@@ -1,4 +1,4 @@
-import { ContentDeclaration, ContentDeclarations, FactRecord, RuleSet } from "@src";
+import { ContentDeclaration, ContentDeclarations, FactRecord, MediaTypeDeclaration, RuleSet } from "@src";
 
 // The four forms the `mediaType` clause takes, which are the four ways the
 // media type of a content-bearing type can vary.
@@ -38,6 +38,27 @@ const photoContentSection =
 
 function factOf(type: string, fields: { [field: string]: unknown }): FactRecord {
     return { type, hash: "", predecessors: {}, fields };
+}
+
+// A compile-time assertion that the two arms of MediaTypeDeclaration are
+// mutually exclusive. `npm test` runs `tsc --noEmit --project
+// tsconfig.test.json` before jest, and ts-jest checks this file again, so an
+// `@ts-expect-error` that stops being needed is itself an error and the run
+// fails if the type ever loosens enough to accept one of these. Without the
+// exclusion each literal below type-checked, because every property it names
+// belongs to one arm or the other, and the runtime then took the constant and
+// discarded the rest. The function is never called.
+function aMediaTypeIsEitherAConstantOrAField() {
+    const constant: MediaTypeDeclaration = { constant: "application/pdf" };
+    const field: MediaTypeDeclaration = { field: "mediaType" };
+    const list: MediaTypeDeclaration = { field: "mediaType", allowed: [ "image/png", "image/jpeg" ] };
+
+    // @ts-expect-error a constant media type names no field
+    const withField: MediaTypeDeclaration = { constant: "application/pdf", field: "mediaType" };
+    // @ts-expect-error a constant media type has no list to be limited to
+    const withList: MediaTypeDeclaration = { constant: "application/pdf", allowed: [ "image/png", "image/jpeg" ] };
+
+    return [ constant, field, list, withField, withList ];
 }
 
 describe("content declarations in a policy file", () => {
@@ -274,6 +295,39 @@ describe("content declarations in a policy file", () => {
         hash contentHash
         maxBytes 10485760
         mediaType field mediaType
+    }
+}
+`);
+        expect(() => ruleSet1.merge(ruleSet2)).toThrow(/Photos\.Photo/);
+    });
+
+    it("should keep one declaration when two policies list one set in different orders", () => {
+        // `allowed` is a set written as a list, so the two policies below admit
+        // and serve exactly the same facts. Comparing positions refused the
+        // merge on spelling alone.
+        const ruleSet1 = RuleSet.loadFromDescription(photoContentSection);
+        const ruleSet2 = RuleSet.loadFromDescription(
+`content {
+    Photos.Photo {
+        hash contentHash
+        maxBytes 10485760
+        mediaType field mediaType in "image/webp", "image/jpeg", "image/png"
+    }
+}
+`);
+        const merged = ruleSet1.merge(ruleSet2);
+        expect(merged.contentDeclarations.get("Photos.Photo")).toEqual(
+            ruleSet1.contentDeclarations.get("Photos.Photo"));
+    });
+
+    it("should refuse two policies whose lists are different sets", () => {
+        const ruleSet1 = RuleSet.loadFromDescription(photoContentSection);
+        const ruleSet2 = RuleSet.loadFromDescription(
+`content {
+    Photos.Photo {
+        hash contentHash
+        maxBytes 10485760
+        mediaType field mediaType in "image/webp", "image/jpeg", "image/gif"
     }
 }
 `);
