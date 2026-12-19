@@ -7,10 +7,10 @@ import { Blog, Comment, Post, Publish, distribution, model } from "../blogModel"
 // refused one at a time (issue #503). So a read like that reports the verdict
 // instead of rejecting, and the test reads the verdict.
 //
-// Under `JinagaTest` one store is both the client's and the replicator's, so
-// the rows a real client would never have received are already in it. The
-// decision is therefore what says a rule withholds them, and it is what these
-// tests assert.
+// Under `JinagaTest` the seeded facts are the replicator's, and this client
+// holds only what an authorized feed delivered (issue #230). So each read here
+// asserts both halves of what a deployed client receives: the rows, which are
+// empty wherever a rule withholds them, and the decision that says why.
 describe("distribution rules", () => {
   Trace.off();
 
@@ -28,7 +28,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(undefined);
-    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    const { results, diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(results).toEqual([]);
     expect(diagnostics.map(d => d.code)).toEqual(["not-authenticated"]);
   });
 
@@ -61,6 +62,8 @@ describe("distribution rules", () => {
     expect(result).toHaveLength(0);
   });
 
+  // The post is the replicator's, so a row here is one the creator's feed
+  // delivered and this client then saved (issue #230).
   it("should permit the creator to access all posts", async () => {
     const specification = model.given(Blog).match((blog, facts) =>
       facts.ofType(Post)
@@ -79,7 +82,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(reader);
-    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    const { results, diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(results).toEqual([]);
     expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
@@ -130,7 +134,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(undefined);
-    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    const { results, diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(results).toEqual([]);
     expect(diagnostics.map(d => d.code)).toEqual(["not-authenticated"]);
   });
 
@@ -141,7 +146,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(reader);
-    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    const { results, diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(results).toEqual([]);
     expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 
@@ -152,7 +158,8 @@ describe("distribution rules", () => {
     );
 
     const j = givenLoggedIn(commenter);
-    const { diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    const { results, diagnostics } = await j.queryWithDiagnostics(specification, blog);
+    expect(results).toEqual([]);
     expect(diagnostics.map(d => d.code)).toEqual(["principal-excluded"]);
   });
 

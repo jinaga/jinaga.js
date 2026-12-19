@@ -31,8 +31,13 @@ expect(titles).toEqual(["Draft outline"]);
 
 `JinagaTest.create` also accepts `authorization`, `distribution`, `user`
 (the identity the client acts as), `device`, and `initialState` (an array
-of facts saved directly into the store, bypassing authorization — useful
-for seeding facts the test isn't itself trying to prove get created).
+of facts saved directly, bypassing authorization — useful for seeding facts
+the test isn't itself trying to prove get created).
+
+With `distribution` set, the harness is two peers and `initialState` seeds
+the *simulated replicator*, not the test client. The client then holds a
+seeded fact only once an authorized feed has delivered it, so a read that a
+rule withholds comes back empty rather than returning the seeded fact.
 
 ## Test authorization and distribution, not just the happy path
 

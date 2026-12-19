@@ -4,7 +4,9 @@ import { AuthorizationRules } from './authorization/authorizationRules';
 import { DistributionEngine } from './distribution/distribution-engine';
 import { DistributionRules } from './distribution/distribution-rules';
 import { dehydrateFact, Dehydration } from './fact/hydrate';
+import { Fork } from './fork/fork';
 import { PassThroughFork } from './fork/pass-through-fork';
+import { ProgressNotifier } from './fork/progress';
 import { SyncStatusNotifier } from './http/web-client';
 import { Jinaga } from './jinaga';
 import { FactManager } from './managers/factManager';
@@ -14,7 +16,7 @@ import { ObservableSource } from './observable/observable';
 import { PurgeConditions } from "./purge/purgeConditions";
 import { Model } from './specification/model';
 import { Specification } from "./specification/specification";
-import { FactEnvelope, Storage } from './storage';
+import { FactEnvelope, FactReference, Storage } from './storage';
 import { Trace } from './util/trace';
 
 export type JinagaTestConfig = {
@@ -66,6 +68,7 @@ export class JinagaTest {
       throw new Error("JinagaTest.create cannot save initial state into a store from the `store` factory, because it does not await the save. Use JinagaTest.createAsync instead.");
     }
     const store = this.createStore(config);
+    const replicatorStore = this.createReplicatorStore(config);
     // The initial state is saved without awaiting, so it is readable on return
     // only for a store that applies writes synchronously, as `MemoryStore`
     // does. `createAsync` is the entry point for any store that does not.
@@ -76,8 +79,8 @@ export class JinagaTest {
     // report it. A *synchronous* throw is untouched: `saveInitialState` is not
     // `async`, so it propagates out of `create` before there is a promise to
     // attach this handler to.
-    this.saveInitialState(config, store).catch(error => Trace.error(error));
-    return this.assemble(config, store);
+    this.saveInitialState(config, replicatorStore ?? store).catch(error => Trace.error(error));
+    return this.assemble(config, store, replicatorStore);
   }
 
   /**
@@ -87,25 +90,62 @@ export class JinagaTest {
    */
   static async createAsync(config: JinagaTestConfig): Promise<Jinaga> {
     const store = this.createStore(config);
-    await this.saveInitialState(config, store);
-    return this.assemble(config, store);
+    const replicatorStore = this.createReplicatorStore(config);
+    await this.saveInitialState(config, replicatorStore ?? store);
+    return this.assemble(config, store, replicatorStore);
   }
 
   private static createStore(config: JinagaTestConfig): Storage {
     return config.store ? config.store() : new MemoryStore();
   }
 
-  private static assemble(config: JinagaTestConfig, store: Storage) {
+  /**
+   * The simulated replicator's own graph, or `null` when there is no
+   * replicator to simulate (issue #230).
+   *
+   * With distribution rules set the harness is two peers, so the seeded facts
+   * belong to the replicator: the test client starts with none of them and
+   * holds only the facts it saves and the facts an authorized feed delivers.
+   * That is what lets a test say what a deployed client receives, rather than
+   * reading facts the rules withhold out of a store that is both peers' at
+   * once.
+   *
+   * Without distribution rules nothing changes: the seeded facts are the test
+   * client's own, and `config.store` backs the only graph there is.
+   */
+  private static createReplicatorStore(config: JinagaTestConfig): Storage | null {
+    return config.distribution ? new MemoryStore() : null;
+  }
+
+  private static assemble(config: JinagaTestConfig, store: Storage, replicatorStore: Storage | null) {
     const observableSource = new ObservableSource(store, {
       listenerTimeoutMs: config.listenerTimeoutMs
     });
     const syncStatusNotifier = new SyncStatusNotifier();
-    const fork = new PassThroughFork(store);
     const authentication = this.createAuthentication(config, store);
-    const network = this.createNetwork(config, store);
+    const network = this.createNetwork(config, replicatorStore ?? store);
+    const fork = this.createFork(store, network);
     const purgeConditions = this.createPurgeConditions(config);
     const factManager = new FactManager(fork, observableSource, store, network, purgeConditions, config.feedRefreshIntervalSeconds);
     return new Jinaga(authentication, factManager, syncStatusNotifier);
+  }
+
+  /**
+   * The channel from the test client to its one peer.
+   *
+   * With a simulated replicator the fork is what carries a saved fact to it,
+   * exactly as a deployed client's fork sends to a replicator (issue #230).
+   * `FactManager` calls it with the envelopes the client's own authorization
+   * check accepted, so a fact the rules refuse never reaches the replicator,
+   * and one they accept is there for every later feed and for the rules' user
+   * queries. With no replicator there is nowhere to send, which is what
+   * `PassThroughFork` says.
+   */
+  private static createFork(store: Storage, network: Network): Fork {
+    if (network instanceof NetworkDistribution) {
+      return new ReplicatorFork(store, network);
+    }
+    return new PassThroughFork(store);
   }
 
   // Deliberately not `async`. `create` calls this without awaiting, so an
@@ -136,11 +176,16 @@ export class JinagaTest {
     return new AuthenticationTest(store, authorizationRules, userFact, deviceFact);
   }
 
+  /**
+   * Build the network the test client talks to. `store` is the graph the
+   * simulated replicator answers from, which is its own rather than the
+   * client's whenever there are distribution rules (issue #230).
+   */
   static createNetwork(config: JinagaTestConfig, store: Storage): Network {
     if (config.distribution) {
       const distributionRules = config.distribution(new DistributionRules([]));
       const distributionEngine = new DistributionEngine(distributionRules, store, true);
-      return new NetworkDistribution(distributionEngine, this.getUserFact(config));
+      return new NetworkDistribution(distributionEngine, this.getUserFact(config), store);
     }
     else {
       return new NetworkNoOp();
@@ -162,5 +207,41 @@ export class JinagaTest {
 
   private static getDeviceFact(config: JinagaTestConfig) {
     return config.device ? dehydrateFact(config.device)[0] : null;
+  }
+}
+
+/**
+ * Sends what the test client saves to the simulated replicator (issue #230).
+ *
+ * `TransientFork` is the same shape over HTTP: the fork is the one channel a
+ * client has to its peer, so a save goes out through it and a load that the
+ * client's own graph cannot answer is what the feeds are for.
+ */
+class ReplicatorFork implements Fork {
+  private readonly progress = new ProgressNotifier();
+
+  constructor(
+    private readonly storage: Storage,
+    private readonly replicator: NetworkDistribution
+  ) { }
+
+  async close(): Promise<void> {
+  }
+
+  async save(envelopes: FactEnvelope[]): Promise<void> {
+    await this.replicator.receive(envelopes);
+    // The send is awaited, so nothing is ever left waiting (issue #306).
+    this.progress.notify(0);
+  }
+
+  onProgress(listener: (count: number) => void): () => void {
+    return this.progress.onProgress(listener);
+  }
+
+  load(references: FactReference[]): Promise<FactEnvelope[]> {
+    return this.storage.load(references);
+  }
+
+  async processQueueNow(): Promise<void> {
   }
 }
