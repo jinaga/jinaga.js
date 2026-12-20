@@ -260,7 +260,7 @@ export class DistributionEngine {
 
   private async canDistributeTo(targetFeed: Specification, namedStart: ReferencesByName, user: FactReference | null): Promise<PerFeedResult> {
     const targetGivens = new Map<string, FactReference>(targetFeed.given.map(g => [g.label.name, namedStart[g.label.name]]));
-    const target = prepare(targetFeed);
+    const target = preparedTarget(targetFeed);
     const reasons: string[] = [];
     for (const rule of this.distributionRules.rules) {
       for (const ruleFeed of rule.feeds) {
@@ -526,6 +526,47 @@ function preparedFeed(ruleFeed: Specification): Prepared {
 }
 
 /**
+ * The most reader feeds `preparedTarget` keeps. A replicator receives its
+ * specifications from readers, so the cache must not grow with whatever they
+ * send.
+ */
+const preparedTargetLimit = 1000;
+
+/**
+ * Each reader feed's canonical form, summary and keys, kept under the feed's
+ * exact text, its `JSON.stringify`, and dropped least recently used once
+ * `preparedTargetLimit` feeds are kept.
+ *
+ * A reader's feeds arrive as new objects on every registration, stream
+ * delivery and intersection (`buildFeeds` makes them), but an application
+ * sends the same few specifications from every reader, many times. A
+ * preparation depends on the feed alone, not on the rules or the store, so
+ * it is computed once for each text and read from here after. Identical
+ * text is an identical specification, so a hit never returns another feed's
+ * preparation; a feed written differently misses and is prepared again. It
+ * is not keyed on `computeFeedHash`, which hashes the skeleton, and
+ * skeletons have dropped an identity before (#478); nor on the canonical
+ * key, which is what preparing computes.
+ */
+const preparedTargets = new Map<string, Prepared>();
+
+function preparedTarget(targetFeed: Specification): Prepared {
+  const text = JSON.stringify(targetFeed);
+  let prepared = preparedTargets.get(text);
+  if (prepared === undefined) {
+    prepared = prepare(targetFeed);
+    if (preparedTargets.size >= preparedTargetLimit) {
+      preparedTargets.delete(preparedTargets.keys().next().value!);
+    }
+  }
+  else {
+    preparedTargets.delete(text);
+  }
+  preparedTargets.set(text, prepared);
+  return prepared;
+}
+
+/**
  * A rule's user specification, and the given of the target specification
  * that each of its givens takes.
  */
@@ -565,7 +606,7 @@ function findRulesForIntersection(
   targetFeeds: Specification[]
 ): RuleIntersection[] {
   const typeOfGiven = new Map(specification.given.map(g => [g.label.name, g.label.type]));
-  const targets = targetFeeds.map(prepare);
+  const targets = targetFeeds.map(preparedTarget);
   const matches: RuleIntersection[] = [];
   if (targets.length === 0) return matches;
   for (const rule of distributionRules.rules) {
