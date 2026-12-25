@@ -138,6 +138,9 @@ function getAllFactTypesFromMatches(matches: Match[]): string[] {
                 for (const role of condition.rolesLeft) {
                     factTypes.push(role.predecessorType);
                 }
+                for (const role of condition.rolesRight) {
+                    factTypes.push(role.predecessorType);
+                }
             }
             else if (condition.type === "existential") {
                 factTypes.push(...getAllFactTypesFromMatches(condition.matches));
