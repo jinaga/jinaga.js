@@ -12,7 +12,16 @@ export function verifyEnvelopes(envelopes: FactEnvelope[]): boolean {
     for (const envelope of envelopes) {
         for (const signature of envelope.signatures) {
             if (!publicKeyCache[signature.publicKey]) {
-                publicKeyCache[signature.publicKey] = pki.publicKeyFromPem(signature.publicKey);
+                try {
+                    publicKeyCache[signature.publicKey] = pki.publicKeyFromPem(signature.publicKey);
+                }
+                catch (e) {
+                    // A key that cannot be read has signed nothing, so the answer
+                    // to whether these signatures verify is no, exactly as it is
+                    // for a signature that does not verify.
+                    Trace.error(`Failed to read public key. ${e}`);
+                    return false;
+                }
             }
         }
     }

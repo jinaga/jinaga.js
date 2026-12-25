@@ -1,4 +1,5 @@
-import { FactRecord, KeyPair, dehydrateFact, generateKeyPair, signFacts, verifyEnvelopes } from "@src";
+import { generateKeyPairSync } from "crypto";
+import { FactEnvelope, FactRecord, KeyPair, NoOpTracer, Trace, Tracer, dehydrateFact, generateKeyPair, signFacts, verifyEnvelopes } from "@src";
 
 describe("keyPair", () => {
     it("should generate consistent signature", async () => {
@@ -38,6 +39,63 @@ describe("keyPair", () => {
 
         expect(verified).toBe(false);
     });
+
+    it("should not verify a signature whose public key is not PEM", async () => {
+        const factEnvelopes = givenSignedFactWithAddedKey("not a pem");
+
+        const verified = verifyEnvelopes(factEnvelopes);
+
+        expect(verified).toBe(false);
+    });
+
+    it("should not verify a signature whose public key is the empty string", async () => {
+        const factEnvelopes = givenSignedFactWithAddedKey("");
+
+        const verified = verifyEnvelopes(factEnvelopes);
+
+        expect(verified).toBe(false);
+    });
+
+    it("should not verify a signature whose public key is not RSA", async () => {
+        const factEnvelopes = givenSignedFactWithAddedKey(givenEllipticCurvePublicKey());
+
+        const verified = verifyEnvelopes(factEnvelopes);
+
+        expect(verified).toBe(false);
+    });
+
+    it("should not verify a batch in which only one envelope carries an unreadable key", async () => {
+        const keyPair = givenKnownKeyPair();
+        const factEnvelopes = givenSignedPair(keyPair);
+        expect(factEnvelopes.length).toBe(2);
+
+        factEnvelopes[1].signatures.push({
+            publicKey: "not a pem",
+            signature: factEnvelopes[1].signatures[0].signature
+        });
+        const verified = verifyEnvelopes(factEnvelopes);
+
+        expect(verified).toBe(false);
+    });
+
+    it("should trace a public key it cannot read as an error", async () => {
+        const reported: unknown[] = [];
+        Trace.configure(new class extends NoOpTracer implements Tracer {
+            error(error: any): void { reported.push(error); }
+        }());
+
+        try {
+            const factEnvelopes = givenSignedFactWithAddedKey("not a pem");
+
+            expect(verifyEnvelopes(factEnvelopes)).toBe(false);
+            // The message is node-forge's own, so this fails if the parse
+            // failure is swallowed rather than reported.
+            expect(reported.map(String).join("\n")).toContain("Invalid PEM formatted message.");
+        }
+        finally {
+            Trace.off();
+        }
+    });
 });
 
 function givenKnownKeyPair(): KeyPair {
@@ -51,6 +109,33 @@ function givenSignedFact(keyPair: KeyPair) {
     const factRecords: FactRecord[] = dehydrateFact({
         type: "MyApplication.Environment",
         identifier: "production"
+    });
+    return signFacts(keyPair, factRecords);
+}
+
+function givenEllipticCurvePublicKey(): string {
+    // A well-formed public key that node-forge's RSA parser cannot read.
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    return publicKey.export({ type: "spki", format: "pem" }).toString();
+}
+
+function givenSignedFactWithAddedKey(publicKey: string): FactEnvelope[] {
+    const keyPair = givenKnownKeyPair();
+    const factEnvelopes = givenSignedFact(keyPair);
+    factEnvelopes[0].signatures.push({
+        publicKey,
+        signature: factEnvelopes[0].signatures[0].signature
+    });
+    return factEnvelopes;
+}
+
+function givenSignedPair(keyPair: KeyPair): FactEnvelope[] {
+    const factRecords: FactRecord[] = dehydrateFact({
+        type: "MyApplication.Deployment",
+        environment: {
+            type: "MyApplication.Environment",
+            identifier: "production"
+        }
     });
     return signFacts(keyPair, factRecords);
 }
