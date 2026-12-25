@@ -96,9 +96,17 @@ function rankBy(keys: [string, Key][]): Table {
     return t;
 }
 
-/** Each edge from each name, once each (`(G.edges.filter (·.1 == x)).eraseDups`). */
-function edgesFrom(G: CGraph): Map<string, [Key, string][]> {
-    const out = new Map<string, [Key, string][]>();
+/** The edges from each name of a graph, which every round of refinement reads. */
+export type EdgeTable = Map<string, [Key, string][]>;
+
+/**
+ * Each edge from each name, once each (`(G.edges.filter (·.1 == x)).eraseDups`).
+ * Individualizing a graph changes its colours and never its edges, so one
+ * table serves a graph and all its individualizations: `labelling` builds it
+ * once and hands it to every refinement below.
+ */
+function edgesFrom(G: CGraph): EdgeTable {
+    const out: EdgeTable = new Map();
     const seen = new Set<string>();
     for (const e of G.edges) {
         const id = JSON.stringify(e);
@@ -115,7 +123,7 @@ function edgesFrom(G: CGraph): Map<string, [Key, string][]> {
 }
 
 /** What `x` is in a round of refinement under the colours `c` (`CGraph.signature`). */
-const signature = (from: Map<string, [Key, string][]>, c: Table, x: string): Key =>
+const signature = (from: EdgeTable, c: Table, x: string): Key =>
     [lookup(c, x), ...listKey((k: Key) => k, sortKeys((from.get(x) ?? []).map(([l, y]) => [...l, lookup(c, y)])))];
 
 /** How many colours the table gives (`colourCount`). */
@@ -131,8 +139,7 @@ function colourCount(c: Table): number {
 }
 
 /** The refinement (`CGraph.colours`, `CGraph.refineFrom`): ranked colours, refined at most a round for each node. */
-function colours(G: CGraph): Table {
-    const from = edgesFrom(G);
+function colours(G: CGraph, from: EdgeTable): Table {
     let c = rankBy(G.nodes.map(x => [x, G.colour(x)] as [string, Key]));
     for (let n = G.nodes.length; n > 0; n--) {
         const c2 = rankBy(G.nodes.map(x => [x, signature(from, c, x)] as [string, Key]));
@@ -161,11 +168,19 @@ type Cell = (p: string[], r: string[]) => string[];
 /** The best leaf so far, with its key, if any (`Best`). */
 type Best = [string[], Key] | undefined;
 
+/**
+ * The invariant of a graph under its edge table `from` and its colours `c`.
+ * It reads the graph's names and its edges, which individualizing leaves
+ * alone, so the graph it is given may be the one `c` individualizes.
+ */
+function invariantUnder(G: CGraph, from: EdgeTable, c: Table): Key {
+    return listKey((k: Key) => listKey((n: number) => [n], k), sortKeys(G.nodes.map(x => signature(from, c, x))));
+}
+
 /** The invariant of a node: the sorted signatures of its graph's names under its colours (`CGraph.invariant`). */
 export function invariant(G: CGraph): Key {
     const from = edgesFrom(G);
-    const c = colours(G);
-    return listKey((k: Key) => listKey((n: number) => [n], k), sortKeys(G.nodes.map(x => signature(from, c, x))));
+    return invariantUnder(G, from, colours(G, from));
 }
 
 /**
@@ -180,11 +195,51 @@ const individualize = (G: CGraph, p: string[]): CGraph => ({
     }
 });
 
-/** The target cell at the node `p` of the search of `G`, of the names `r` left (`CGraph.cell`). */
-export const cell = (G: CGraph): Cell => (p, r) => targetCell(colours(individualize(G, p)), r);
+/** The target cell and the invariant at a node of the search of a graph (`CGraph.cell`, `CGraph.inv`). */
+export interface Labelling {
+    cell: Cell;
+    inv: (p: string[]) => Key;
+}
 
-/** The invariant of the node `p` of the search of `G` (`CGraph.inv`). */
-export const inv = (G: CGraph) => (p: string[]): Key => invariant(individualize(G, p));
+/**
+ * The target cell and the invariant at each node of the search of `G`, each
+ * individualization refined at most once (`CGraph.cell`, `CGraph.inv`).
+ *
+ * The search asks for the same node several times over: `cell` and `inv` at
+ * the node `p`, and `inv` again at `p` from the trace, from `byInvariant`, and
+ * from the first leaf below a sibling. Each refinement is the costliest step
+ * of the procedure, so the colours of each individualization and the invariant
+ * they give are computed once and held for as long as this labelling lives,
+ * which is one call of `canonicalLeaf`. They are a function of `G` and `p`
+ * alone, so a held answer is the answer the search would compute again.
+ */
+export function labelling(G: CGraph): Labelling {
+    const from = edgesFrom(G);
+    const refined = new Map<string, Table>();
+    const invariants = new Map<string, Key>();
+    const at = (p: string[]) => JSON.stringify(p);
+    const refine = (p: string[]): Table => {
+        const node = at(p);
+        let c = refined.get(node);
+        if (c === undefined) {
+            c = colours(individualize(G, p), from);
+            refined.set(node, c);
+        }
+        return c;
+    };
+    return {
+        cell: (p, r) => targetCell(refine(p), r),
+        inv: p => {
+            const node = at(p);
+            let k = invariants.get(node);
+            if (k === undefined) {
+                k = invariantUnder(G, from, refine(p));
+                invariants.set(node, k);
+            }
+            return k;
+        }
+    };
+}
 
 /** The trace of the path `p`: for the node at each of its prefixes, `1` and its invariant (`tracePre`). */
 function tracePre(inv: (p: string[]) => Key, p: string[]): Key {

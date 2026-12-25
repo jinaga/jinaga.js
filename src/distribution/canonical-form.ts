@@ -31,7 +31,7 @@
 
 import { usedGivens } from "../specification/inverse-candidates";
 import { Condition, Label, Match, PathCondition, Role, Specification } from "../specification/specification";
-import { CGraph, Key, canonicalLeaf, cell, compareKeys, indexIn, inv, keyEq, listKey, nameKey, roleKey, sortKeys } from "./canonical-label";
+import { CGraph, Key, canonicalLeaf, compareKeys, indexIn, keyEq, labelling, listKey, nameKey, roleKey, sortKeys } from "./canonical-label";
 
 /** Pairs of labels: the first of each from one specification, the second from the other. */
 export type Pairs = [string, string][];
@@ -252,13 +252,58 @@ const formGraph = (outer: string[], F: Form): CGraph => ({
     ]
 });
 
+/** Every label a form names, at any depth: in its typed facts, its edges, and those of its conditions. */
+function namedIn(F: Form): string[] {
+    const out: string[] = [];
+    const walk = (G: Form) => {
+        out.push(...G.typed.map(l => l.name));
+        out.push(...G.edges.flatMap(e => [e[0], e[1].labelRight]));
+        G.conds.forEach(walk);
+    };
+    walk(F);
+    return Array.from(new Set(out));
+}
+
+/**
+ * The key of the condition `F` inside the labels `outer` and an order `o` of
+ * the level's nodes, computed once for each assignment of positions to the
+ * labels `F` names.
+ *
+ * The level's key asks for its conditions' keys under every order its search
+ * reaches, and a condition deep in a specification is asked for once per leaf
+ * of every level above it. Its key is a function of the positions
+ * `[...outer, ...o]` gives the labels it names, in its own typed facts and
+ * edges and in those of its conditions, and of how many positions there are:
+ * those positions are all `formNum` writes of them, and the positions left
+ * over are the ones it names nowhere, whichever label sits in each. A label
+ * bound below the condition is in no enclosing scope, so it takes no position
+ * and `namedIn` naming it costs only a constant. So two orders that place the
+ * labels it names alike give one key, and the first of them is the answer for
+ * all of them.
+ */
+function condKey(outer: string[], F: Form): (o: string[]) => Key {
+    const names = namedIn(F);
+    const keys = new Map<string, Key>();
+    return o => {
+        const scope = [...outer, ...o];
+        const at = `${o.length}:${names.map(n => indexIn(n, scope) ?? -1).join(",")}`;
+        let k = keys.get(at);
+        if (k === undefined) {
+            k = canon(scope, F)[1];
+            keys.set(at, k);
+        }
+        return k;
+    };
+}
+
 /** The canonical order of a form's nodes inside the labels `outer`, and its key (`Form.canon`). */
 export function canon(outer: string[], F: Form): [string[], Key] {
+    const conds = F.conds.map(c => condKey(outer, c));
     const key = (o: string[]): Key =>
-        levelKey(outer, o, F.exists, F.nodes, F.typed, F.edges, F.conds.map(c => canon([...outer, ...o], c)[1]));
+        levelKey(outer, o, F.exists, F.nodes, F.typed, F.edges, conds.map(c => c(o)));
     const names = F.nodes.map(l => l.name);
-    const G = formGraph(outer, F);
-    return canonicalLeaf(cell(G), inv(G), key, names) ?? [names, key(names)];
+    const { cell, inv } = labelling(formGraph(outer, F));
+    return canonicalLeaf(cell, inv, key, names) ?? [names, key(names)];
 }
 
 /**
