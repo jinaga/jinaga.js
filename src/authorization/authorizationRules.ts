@@ -1,9 +1,11 @@
 import { AuthorizationRuleError } from './errors';
+import { computeHash } from '../fact/hash';
 import { getPredecessors } from '../memory/memory-store';
 import { Device, User } from '../model/user';
 import { describeSpecification } from '../specification/description';
 import { FactConstructor, FactRepository, LabelOf, Model, Traversal, getPayload } from '../specification/model';
 import { Condition, Label, Match, PathCondition, Specification, WellFormedSpecification, splitBeforeFirstSuccessor } from '../specification/specification';
+import { DISTRIBUTION_USER_LABEL, labelsOfSpecification, pinProjectedFactToGiven, unusedLabel } from '../specification/specification-intersection';
 import { SpecificationParser } from '../specification/specification-parser';
 import { assertWellFormed } from '../specification/specification-validation';
 import { FactEnvelope, FactRecord, FactReference, ReferencesByName, Storage, factReferenceEquals } from '../storage';
@@ -189,6 +191,43 @@ function referenceOfLabel(tuple: ReferencesByName, label: string): FactReference
     return tuple[label];
 }
 
+/**
+ * The type of the label the specification projects. A well-formed specification
+ * declares every label it projects, as a given or as the unknown of one of its
+ * matches.
+ */
+function typeOfLabel(specification: Specification, label: string): string {
+    const given = specification.given.find(g => g.label.name === label);
+    if (given !== undefined) {
+        return given.label.type;
+    }
+    const match = specification.matches.find(m => m.unknown.name === label);
+    if (match !== undefined) {
+        return match.unknown.type;
+    }
+    throw new AuthorizationRuleError(`The label ${label} is not defined.`);
+}
+
+/**
+ * The tail with one more given, in last position, to which the fact it projects
+ * is pinned. Reading it with that given bound to a candidate asks whether the
+ * rule names that one fact, rather than listing every fact it names. The
+ * pinning is `pinProjectedFactToGiven`, which the distribution check uses to
+ * ask the same question of a rule's user query.
+ */
+function pinTail(tail: Specification): Specification {
+    const pinnedGivenName = unusedLabel(DISTRIBUTION_USER_LABEL, labelsOfSpecification(tail));
+    const { matches, projectedType } = pinProjectedFactToGiven(tail, pinnedGivenName);
+    return {
+        given: [
+            ...tail.given,
+            { label: { name: pinnedGivenName, type: projectedType }, conditions: [] }
+        ],
+        matches,
+        projection: tail.projection
+    };
+}
+
 function startReferences(tuple: ReferencesByName, tail: Specification): FactReference[] {
     // Start the tail with one reference per given, in the order the tail declares them.
     return tail.given.map(given => referenceOfLabel(tuple, given.label.name));
@@ -196,17 +235,12 @@ function startReferences(tuple: ReferencesByName, tail: Specification): FactRefe
 
 interface AuthorizationRule {
     describe(type: string): string;
-    isAuthorized(userFact: FactReference | null, fact: FactRecord, graph: FactGraph, store: Storage): Promise<boolean>;
     getAuthorizedPopulation(candidateKeys: string[], envelope: FactEnvelope, graph: FactGraph, store: Storage): Promise<AuthorizationPopulation>;
 }
 
 export class AuthorizationRuleAny implements AuthorizationRule {
     describe(type: string) {
         return `    any ${type}\n`;
-    }
-
-    isAuthorized(userFact: FactReference | null, fact: FactRecord, graph: FactGraph, store: Storage) {
-        return Promise.resolve(true);
     }
 
     getAuthorizedPopulation(candidateKeys: string[], envelope: FactEnvelope, graph: FactGraph, store: Storage): Promise<AuthorizationPopulation> {
@@ -221,11 +255,6 @@ export class AuthorizationRuleNone implements AuthorizationRule {
         return `    no ${type}\n`;
     }
 
-    isAuthorized(userFact: FactReference | null, fact: FactRecord, graph: FactGraph, store: Storage): Promise<boolean> {
-        Trace.warn(`No fact of type ${fact.type} is authorized.`);
-        return Promise.resolve(false);
-    }
-
     getAuthorizedPopulation(candidateKeys: string[], envelope: FactEnvelope, graph: FactGraph, store: Storage): Promise<AuthorizationPopulation> {
         return Promise.resolve({
             quantifier: 'none'
@@ -236,8 +265,15 @@ export class AuthorizationRuleNone implements AuthorizationRule {
 export class AuthorizationRuleSpecification implements AuthorizationRule {
     private readonly specification: WellFormedSpecification;
     private readonly label: string;
+    private readonly projectedType: string;
     private readonly head: Specification;
     private readonly tail: Specification | undefined;
+    // Whether the head walks to the fact the rule projects, so that a key is
+    // decided by comparing references rather than by asking the store.
+    private readonly headBindsProjectedLabel: boolean;
+    // The tail with one more given, to which the projected label is pinned.
+    // Undefined where the head binds that label, and so has nothing to pin.
+    private readonly pinnedTail: Specification | undefined;
 
     constructor(specification: Specification) {
         // A rule is stored once and run on every save of the type it governs.
@@ -251,6 +287,11 @@ export class AuthorizationRuleSpecification implements AuthorizationRule {
             throw new AuthorizationRuleError('The projection must be a singular label.');
         }
         this.label = specification.projection.label;
+
+        // A key stands for one fact of the type the rule projects: a
+        // `Jinaga.User` or a `Jinaga.Device` has `publicKey` as its only field
+        // and no predecessors, so its hash is a function of the key.
+        this.projectedType = typeOfLabel(this.specification, this.label);
 
         // The head is deterministic, and can be run on the graph.
         // The tail is non-deterministic, and must be run on the store.
@@ -271,22 +312,20 @@ export class AuthorizationRuleSpecification implements AuthorizationRule {
                 `'${given.name}' is the ${given.type} being authorized, which is not yet in the store when the rule runs, so the rule could never admit anyone. ` +
                 `Reach what the rule needs by walking predecessors of '${given.name}' outside any negative existential condition.`);
         }
+
+        // The head binds the projected label when the split leaves no tail, or
+        // when the label is in scope at the pivot and so becomes a given of the
+        // tail. Otherwise the tail binds it, and a candidate fact is pinned to
+        // it. Pin after the split, so that the split reads the rule as written.
+        this.headBindsProjectedLabel = this.tail === undefined ||
+            this.tail.given.some(g => g.label.name === this.label);
+        this.pinnedTail = this.headBindsProjectedLabel ? undefined :
+            pinTail(this.tail!);
     }
 
     describe(type: string): string {
         const description = describeSpecification(this.specification, 1);
         return description;
-    }
-
-    async isAuthorized(userFact: FactReference | null, fact: FactRecord, graph: FactGraph, store: Storage): Promise<boolean> {
-        if (!userFact) {
-            Trace.warn(`No user is logged in while attempting to authorize ${fact.type}.`);
-            return false;
-        }
-
-        // If any of the results match the user, then the user is authorized.
-        const results = await this.solve(fact, graph, store);
-        return results.some(factReferenceEquals(userFact));
     }
 
     async getAuthorizedPopulation(candidateKeys: string[], envelope: FactEnvelope, graph: FactGraph, store: Storage): Promise<AuthorizationPopulation> {
@@ -297,12 +336,25 @@ export class AuthorizationRuleSpecification implements AuthorizationRule {
             };
         }
 
-        const results = await this.solve(envelope.fact, graph, store);
-        const publicKeys = await Promise.all(results.map(result => graph.getField(result, 'publicKey')));
+        // Only a few keys are ever in question: the caller's, and those that
+        // signed the envelope. Ask the rule about each of them, rather than
+        // asking it for every key holder it names and searching the answer.
+        const availableKeys = candidateKeys
+            .concat(envelope.signatures.map(s => s.publicKey))
+            .filter(distinct);
 
-        // Find the intersection between the available keys and the public keys.
-        const availableKeys = candidateKeys.concat(envelope.signatures.map(s => s.publicKey));
-        const authorizedKeys = availableKeys.filter(key => publicKeys.some(publicKey => publicKey === key));
+        // The head is deterministic, so one run of it serves every key.
+        const tuples = await graph.executeSpecification(this.head.given[0].label.name, this.head.matches, envelope.fact);
+
+        // Every key the rule names, not only the first: `newPublicKeys` decides
+        // which signatures are kept and whether the replicator signs for the
+        // caller.
+        const authorizedKeys: string[] = [];
+        for (const key of availableKeys) {
+            if (await this.namesKey(key, tuples, store)) {
+                authorizedKeys.push(key);
+            }
+        }
 
         // If any are left, then those are the authorized keys.
         if (authorizedKeys.length > 0) {
@@ -318,21 +370,52 @@ export class AuthorizationRuleSpecification implements AuthorizationRule {
         }
     }
 
-    // The facts the rule projects, one per solution.
-    private async solve(fact: FactRecord, graph: FactGraph, store: Storage): Promise<FactReference[]> {
-        // Execute the head on the graph, producing one tuple per solution.
-        const tuples = await graph.executeSpecification(this.head.given[0].label.name, this.head.matches, fact);
-        if (this.tail === undefined) {
-            return tuples.map(tuple => referenceOfLabel(tuple, this.label));
+    /**
+     * Whether the rule names the one fact that stands for this public key: the
+     * type the rule projects, with `publicKey` as its only field and no
+     * predecessors. A `Jinaga.User` and a `Jinaga.Device` have exactly that
+     * shape, so the key determines the hash, and whether the rule permits the
+     * key is the question of whether it names that one known fact.
+     *
+     * A fact of either type that carries any other field or a predecessor has a
+     * different hash, so it does not stand for the key it holds.
+     */
+    private async namesKey(key: string, tuples: ReferencesByName[], store: Storage): Promise<boolean> {
+        const candidate: FactReference = {
+            type: this.projectedType,
+            hash: computeHash({ publicKey: key }, {})
+        };
+        if (this.headBindsProjectedLabel) {
+            // The head already walked to the fact the rule projects, so the
+            // references settle it. Read the tail, where there is one, only for
+            // the conditions it carries, and only on a match.
+            for (const tuple of tuples) {
+                if (!factReferenceEquals(candidate)(referenceOfLabel(tuple, this.label))) {
+                    continue;
+                }
+                if (this.tail === undefined) {
+                    return true;
+                }
+                const rows = await store.read(startReferences(tuple, this.tail), this.tail);
+                if (rows.length > 0) {
+                    return true;
+                }
+            }
+            return false;
         }
 
-        // Execute the tail on the store, once per head tuple.
-        const results: FactReference[] = [];
+        // The tail binds the fact the rule projects, so ask the store whether
+        // this one is among those it names, with the candidate pinned to that
+        // label.
         for (const tuple of tuples) {
-            const rows = await store.read(startReferences(tuple, this.tail), this.tail);
-            results.push(...rows.map(row => row.tuple[this.label]));
+            const rows = await store.read(
+                [...startReferences(tuple, this.tail!), candidate],
+                this.pinnedTail!);
+            if (rows.length > 0) {
+                return true;
+            }
         }
-        return results;
+        return false;
     }
 }
 
@@ -559,4 +642,4 @@ export class AuthorizationRules {
 export function describeAuthorizationRules(model: Model, authorization: (a: AuthorizationRules) => AuthorizationRules) {
     const rules = authorization(new AuthorizationRules(model));
     return rules.saveToDescription();
-}
+}
