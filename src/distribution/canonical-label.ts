@@ -217,7 +217,7 @@ export function labelling(G: CGraph): Labelling {
     const from = edgesFrom(G);
     const refined = new Map<string, Table>();
     const invariants = new Map<string, Key>();
-    const at = (p: string[]) => p.join("\u0000");
+    const at = (p: string[]) => JSON.stringify(p);
     const refine = (p: string[]): Table => {
         const node = at(p);
         let c = refined.get(node);
