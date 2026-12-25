@@ -157,6 +157,164 @@ export function alphaTransform(spec: Specification, mapping: Record<string, stri
 export const DISTRIBUTION_USER_LABEL = "distributionUser";
 
 /**
+ * Every label the specification names, at any depth: its givens, the unknowns
+ * of its matches and of the existential conditions nested in those and in its
+ * givens' conditions, and the labels its projection names. A path condition's
+ * `labelRight` always names one of those, so it contributes nothing of its
+ * own.
+ */
+export function labelsOfSpecification(specification: Specification): Set<string> {
+    const labels = new Set<string>();
+    function visitMatches(matches: Match[]) {
+        for (const match of matches) {
+            labels.add(match.unknown.name);
+            for (const condition of match.conditions) {
+                if (condition.type === "existential") {
+                    visitMatches(condition.matches);
+                }
+            }
+        }
+    }
+    for (const given of specification.given) {
+        labels.add(given.label.name);
+        for (const condition of given.conditions) {
+            visitMatches(condition.matches);
+        }
+    }
+    visitMatches(specification.matches);
+    collectProjection(specification.projection);
+    function collectProjection(projection: Projection) {
+        if (projection.type === "fact" || projection.type === "field" || projection.type === "hash") {
+            labels.add(projection.label);
+        } else if (projection.type === "composite") {
+            for (const component of projection.components) {
+                if (component.type === "fact" || component.type === "field" || component.type === "hash") {
+                    labels.add(component.label);
+                } else if (component.type === "specification") {
+                    visitMatches(component.matches);
+                    collectProjection(component.projection);
+                }
+            }
+        }
+    }
+    return labels;
+}
+
+/**
+ * A name derived from `preferred` that no name in `taken` holds. `preferred`
+ * itself when it is free.
+ */
+export function unusedLabel(preferred: string, taken: Set<string>): string {
+    let candidate = preferred;
+    let counter = 1;
+    while (taken.has(candidate)) {
+        candidate = preferred + counter;
+        counter++;
+    }
+    return candidate;
+}
+
+/**
+ * The matches of a specification whose projected fact is pinned to a given,
+ * and the type that given takes.
+ */
+export interface PinnedProjection {
+    /** The specification's matches, with the projected fact pinned. */
+    matches: Match[];
+    /** The type of the fact the specification projects, which the pinned given takes. */
+    projectedType: string;
+    /**
+     * An unknown of `matches` that names the pinned fact. It is the label the
+     * specification projects when that is an unknown, and the synthesized
+     * identity match when the specification projects a given, so a caller
+     * that reads these matches can project an unknown whatever the
+     * specification projects.
+     */
+    pinnedLabel: string;
+}
+
+/**
+ * Pin the one fact a specification projects to a given it does not declare
+ * itself, so that reading it with that given bound to a fact asks whether the
+ * specification names *that* fact, rather than listing every fact it names.
+ *
+ * The projected label is either the unknown of one of the specification's own
+ * matches, in which case the pin is one more path condition on that match, or
+ * one of its givens, in which case it is a synthesized identity match tying
+ * the two together. `reservedLabels` names labels that synthesized match may
+ * not take, for a caller that merges these matches into another
+ * specification.
+ *
+ * The given itself stays the caller's to add, named `pinnedGivenName` and
+ * typed `projectedType`, because the two callers put it in different given
+ * lists: the distribution engine appends it to the user query's own givens,
+ * and the intersection appends it to the givens of the specification the rule
+ * gates.
+ */
+export function pinProjectedFactToGiven(
+    specification: Specification,
+    pinnedGivenName: string,
+    reservedLabels?: Iterable<string>
+): PinnedProjection {
+    if (specification.projection.type !== "fact") {
+        throw new Error("The specification must have a fact projection.");
+    }
+    const projectedLabel = specification.projection.label;
+    const pinCondition: Condition = {
+        type: "path",
+        labelRight: pinnedGivenName,
+        rolesLeft: [],
+        rolesRight: []
+    };
+    const projectedMatch = specification.matches.find(m => m.unknown.name === projectedLabel);
+    if (projectedMatch) {
+        return {
+            projectedType: projectedMatch.unknown.type,
+            pinnedLabel: projectedLabel,
+            matches: specification.matches.map(match => match.unknown.name === projectedLabel ? {
+                ...match,
+                conditions: [...match.conditions, pinCondition]
+            } : match)
+        };
+    }
+
+    // The specification projects a given directly (e.g. `select(user => user)`).
+    // Synthesize an identity match that ties that given to the pinned one.
+    const projectedGiven = specification.given.find(g => g.label.name === projectedLabel);
+    if (!projectedGiven) {
+        throw new Error("The specification must have a match or given for the projected fact.");
+    }
+    const taken = new Set<string>([
+        ...labelsOfSpecification(specification),
+        ...(reservedLabels ?? []),
+        pinnedGivenName
+    ]);
+    const synthesized = unusedLabel(`dist_${projectedLabel}`, taken);
+    return {
+        projectedType: projectedGiven.label.type,
+        pinnedLabel: synthesized,
+        matches: [
+            ...specification.matches,
+            {
+                unknown: {
+                    name: synthesized,
+                    type: projectedGiven.label.type
+                },
+                conditions: [
+                    {
+                        type: "path",
+                        labelRight: projectedLabel,
+                        rolesLeft: [],
+                        rolesRight: []
+                    },
+                    pinCondition
+                ]
+            }
+        ]
+    };
+}
+
+/**
  * Intersect a specification with a distribution rule's user specification,
  * producing a specification whose result set is gated by the rule.
  *
@@ -296,69 +454,14 @@ export function intersectSpecificationWithDistributionRule(
     }
 
     const transformedRuleSpec = alphaTransform(ruleSpecification, mapping);
-    if (transformedRuleSpec.projection.type !== "fact") {
-        throw new Error("Transformed rule specification must have a fact projection.");
-    }
-    const transformedProjectedLabel = transformedRuleSpec.projection.label;
 
     // Lift the rule's matches into top-level matches with the projected
     // user pinned to the new `distributionUser` given.
-    let liftedMatches: Match[];
-    if (transformedRuleSpec.matches.find(m => m.unknown.name === transformedProjectedLabel)) {
-        liftedMatches = transformedRuleSpec.matches.map(match => {
-            if (match.unknown.name === transformedProjectedLabel) {
-                return {
-                    ...match,
-                    conditions: [
-                        ...match.conditions,
-                        {
-                            type: "path",
-                            labelRight: DISTRIBUTION_USER_LABEL,
-                            rolesLeft: [],
-                            rolesRight: []
-                        }
-                    ]
-                };
-            }
-            return match;
-        });
-    } else {
-        // The rule projects a given directly (e.g., `select(user => user)`).
-        // Synthesize an identity match that ties that given to the new
-        // `distributionUser` given.
-        const givenProjected = transformedRuleSpec.given.find(g => g.label.name === transformedProjectedLabel);
-        if (!givenProjected) {
-            throw new Error("Transformed rule specification must have a match or given for the projected user fact.");
-        }
-        const synthName = `dist_${transformedProjectedLabel}`;
-        let candidate = synthName;
-        let counter = 1;
-        while (originalLabels.has(candidate)) {
-            candidate = synthName + counter;
-            counter++;
-        }
-        originalLabels.add(candidate);
-        liftedMatches = [
-            ...transformedRuleSpec.matches,
-            {
-                unknown: { name: candidate, type: User.Type },
-                conditions: [
-                    {
-                        type: "path",
-                        labelRight: transformedProjectedLabel,
-                        rolesLeft: [],
-                        rolesRight: []
-                    },
-                    {
-                        type: "path",
-                        labelRight: DISTRIBUTION_USER_LABEL,
-                        rolesLeft: [],
-                        rolesRight: []
-                    }
-                ]
-            }
-        ];
-    }
+    const { matches: liftedMatches } = pinProjectedFactToGiven(
+        transformedRuleSpec,
+        DISTRIBUTION_USER_LABEL,
+        originalLabels
+    );
 
     const distributionUserGiven: SpecificationGiven = {
         label: {

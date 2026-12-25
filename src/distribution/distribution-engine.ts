@@ -4,7 +4,7 @@ import { computeFeedHash } from "../specification/feed-cache";
 import { buildFeeds } from "../specification/feed-builder";
 import { EdgeDescription, FactDescription, NotExistsConditionDescription, Skeleton, skeletonOfSpecification } from "../specification/skeleton";
 import { Specification, isPathCondition, specificationIsIdentity } from "../specification/specification";
-import { intersectSpecificationWithDistributionRule } from "../specification/specification-intersection";
+import { DISTRIBUTION_USER_LABEL, intersectSpecificationWithDistributionRule, labelsOfSpecification, pinProjectedFactToGiven, unusedLabel } from "../specification/specification-intersection";
 import { FactReference, ReferencesByName, Storage, factReferenceEquals } from "../storage";
 import { Prepared, assignment, correspondencesOf, prepare } from "./canonical-form";
 import { DistributionRules } from "./distribution-rules";
@@ -327,19 +327,26 @@ export class DistributionEngine {
               }
             }
             else {
-              // Find the set of users to whom we can distribute this feed.
-              const users = await this.store.read(givens, rule.user);
-              const results = users.map(user => user.tuple[label])
-
-              // If any of the results match the user, then we can distribute to the user.
-              const authorized = results.some(factReferenceEquals(user));
-              if (authorized) {
+              // Ask the store about this one user, rather than reading every
+              // user the rule names and searching the list (#516). The user
+              // query gains one given, which takes the reader, and its
+              // projected user is pinned to it. A solution means the rule
+              // names the reader; the count of solutions is the number of
+              // ways it does, which does not grow with the audience.
+              const pinned = pinnedUserQuery(rule.user);
+              const solutions = await this.store.read([...givens, user], pinned);
+              if (solutions.length > 0) {
                 return {
                   type: 'success'
                 };
               }
 
               if (this.isTest) {
+                // The refusal stands. Only a test reads the whole audience,
+                // to name the hashes it holds, and only after the pinned
+                // read has already decided.
+                const users = await this.store.read(givens, rule.user);
+                const results = users.map(u => u.tuple[label]);
                 reasons.push(
                   `The user does not match ${describeSpecification(rule.user, 0)}.\n` +
                   `User hash: ${user.hash}\n` +
@@ -523,6 +530,47 @@ function preparedFeed(ruleFeed: Specification): Prepared {
     preparedFeeds.set(ruleFeed, prepared);
   }
   return prepared;
+}
+
+/**
+ * Each rule's user query with its projected user pinned to one more given,
+ * prepared the first time the rule is checked and kept while the rule lives.
+ * A rule's user query does not change once `DistributionRules` holds it.
+ */
+const pinnedUserQueries = new WeakMap<Specification, Specification>();
+
+/**
+ * A rule's user query asking about one user: the same query with one more
+ * given, which takes the reader, and its projected user pinned to that
+ * given. Reading it answers whether the rule names that reader without
+ * listing the users it names (#516).
+ *
+ * The new given takes a name no label of the user query holds, at any depth,
+ * so a rule whose author wrote `distributionUser` is pinned to a given of
+ * another name rather than to that author's label.
+ */
+function pinnedUserQuery(userQuery: Specification): Specification {
+  let pinned = pinnedUserQueries.get(userQuery);
+  if (pinned === undefined) {
+    const pinnedGivenName = unusedLabel(DISTRIBUTION_USER_LABEL, labelsOfSpecification(userQuery));
+    const { matches, projectedType, pinnedLabel } = pinProjectedFactToGiven(userQuery, pinnedGivenName);
+    pinned = {
+      given: [
+        ...userQuery.given,
+        {
+          label: { name: pinnedGivenName, type: projectedType },
+          conditions: []
+        }
+      ],
+      matches,
+      // The pinned label rather than the user query's own projection, which
+      // can name a given. Only the count of solutions decides, and every
+      // store projects an unknown.
+      projection: { type: 'fact', label: pinnedLabel }
+    };
+    pinnedUserQueries.set(userQuery, pinned);
+  }
+  return pinned;
 }
 
 /**
