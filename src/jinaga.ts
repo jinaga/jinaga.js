@@ -1,6 +1,6 @@
 import { Authentication } from "./authentication/authentication";
 import { dehydrateReference, Dehydration, HashMap, hashSymbol, hydrate, hydrateFromTree, lookupHash } from './fact/hydrate';
-import { HttpError, isAuthenticationChallenge } from './http/errors';
+import { HttpError, isAuthenticationChallenge, isUnanswered } from './http/errors';
 import { SyncStatus, SyncStatusNotifier } from './http/web-client';
 import { DistributionDeniedError, DistributionDiagnostic, isStructuralDenial, toDistributionDiagnostics } from './managers/distributionDiagnostic';
 import { FactManager } from './managers/factManager';
@@ -164,6 +164,16 @@ export class Jinaga {
      *   diagnostic names no feed: there is none to correlate it with. A
      *   subscription has no such answer, so the same challenge rejects its
      *   load.
+     * - A fetch the replicator **did not answer** reports no decision and
+     *   leaves the read to the local graph (issue #409). A client cannot tell
+     *   whether it is offline; what it can tell is whether this request came
+     *   back with a response the replicator produced, which is what
+     *   {@link isUnanswered} classifies. Whatever feed data arrived before the
+     *   failure is already in the store, so the local read includes it.
+     *
+     * A refusal, a structural denial and a malformed response all still
+     * propagate. The replicator answered, or the client is at fault, and
+     * neither is absence.
      */
     private async readDiagnostics(references: FactReference[], specification: Specification): Promise<DistributionDiagnostic[]> {
         const specificationText = describeSpecification(specification, 0);
@@ -185,6 +195,14 @@ export class Jinaga {
                     reactive: false,
                     reason: e.message
                 }];
+            }
+            if (isUnanswered(e)) {
+                // No decision arrived, so there is nothing to report as a
+                // diagnostic: the caller receives the local results with an
+                // empty `diagnostics`, the same shape an authorized fetch
+                // produces when the replicator reported nothing.
+                Trace.warn(`The replicator did not answer the fetch for this read, so it is answered from the local graph: ${(e as Error).message}`);
+                return [];
             }
             throw e;
         }
@@ -251,7 +269,14 @@ export class Jinaga {
 
     /**
      * Execute a query for facts matching a specification.
-     * 
+     *
+     * This fetches from the replicator and then reads. A fetch the replicator
+     * does not answer leaves the result to the local store (issue #409): the
+     * failure is logged and the read goes on against this replica's own graph,
+     * which is the only answer there is. A refusal, a structural distribution
+     * denial and a malformed response all still reject, because the replicator
+     * answered or the client is at fault.
+     *
      * @param specification Use Model.given().match() to create a specification
      * @param given The fact or facts from which to begin the query
      * @returns A promise that resolves to an array of results
@@ -312,9 +337,10 @@ export class Jinaga {
      * two from doing the same work twice.
      *
      * Like `query`, this fetches from the replicator before reading, so it is
-     * also how a consumer pulls work that has not reached this client yet. It
-     * materializes the whole matching set: bound it by the specification or by
-     * the given, not by this call.
+     * also how a consumer pulls work that has not reached this client yet, and
+     * like `query` a fetch the replicator does not answer leaves the result to
+     * the local store (issue #409). It materializes the whole matching set:
+     * bound it by the specification or by the given, not by this call.
      *
      * @param specification Use Model.given().match() to create a specification
      * @param given The fact or facts from which to begin the query
@@ -364,6 +390,10 @@ export class Jinaga {
      * self-heal if an authorizing fact arrives) is reported
      * as a diagnostic, not an error; the results stay silently empty. Against an
      * old replicator that omits decisions, `diagnostics` is always empty.
+     *
+     * A fetch the replicator does not answer leaves the result to the local
+     * store (issue #409), and `diagnostics` is empty in that case too: no
+     * decision arrived, so there is nothing to correlate the results with.
      *
      * @param specification Use Model.given().match() to create a specification
      * @param given The fact or facts from which to begin the query
