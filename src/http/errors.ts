@@ -137,3 +137,60 @@ export function isRefusal(error: unknown): boolean {
         && !isRetryableStatus(statusCode)
         && !isAuthenticationChallenge(statusCode);
 }
+
+/**
+ * Thrown for a request that failed without the connection reporting a status
+ * (issue #409). `HttpFailure` and `HttpRetry` both carry `statusCode` as an
+ * option, because a third-party `HttpConnection` need not report one, and this
+ * is what such a failure becomes.
+ *
+ * It carries no status because there was none. A request that came back
+ * without one never came back with a response the replicator produced, which
+ * is what {@link isUnanswered} reads it for. It extends `Error` rather than
+ * `HttpError` for the same reason: there is no status to put on it.
+ */
+export class ConnectionError extends Error {
+    constructor(reason: string) {
+        super(reason);
+        this.name = 'ConnectionError';
+        // Restore the prototype chain so `instanceof ConnectionError` works
+        // after TypeScript's down-level `extends Error` transpilation.
+        Object.setPrototypeOf(this, ConnectionError.prototype);
+    }
+}
+
+/**
+ * Did this request fail without the replicator answering it (issue #409)?
+ *
+ * The complement of {@link isRefusal} over the errors a connection raises for
+ * a request: a transient status, an authentication challenge that
+ * reauthentication did not cure, or no status at all. Derived from that
+ * classification rather than from a second list of statuses here, so the
+ * channel that reports a response the replicator gave and the read that
+ * answers from the local graph cannot disagree about which is which.
+ *
+ * A client cannot tell whether it is offline. What it can tell is whether the
+ * replicator answered this request, and a read that it did not answer still
+ * has the replica's own graph to answer from, exactly as a watch does on a
+ * failed first start (issue #403).
+ *
+ * Two failures are deliberately outside it, because the replicator did answer
+ * or the client is at fault:
+ *
+ * - **A malformed response.** `parseFeedsResponse` raises a `ValidationError`
+ *   after the response arrived, so the replicator answered and the answer was
+ *   wrong. That is a defect rather than absence.
+ * - **An unexpected status.** `FetchConnection` raises a plain error for a
+ *   status below 400 that is neither 200 nor 201, and an `HttpError` below 400
+ *   is not a failure any replicator produces. The status guard here keeps both
+ *   outside, rather than reading "not a refusal" as "not answered".
+ */
+export function isUnanswered(error: unknown): boolean {
+    if (error instanceof ConnectionError) {
+        return true;
+    }
+    if (!(error instanceof HttpError)) {
+        return false;
+    }
+    return error.statusCode >= 400 && !isRefusal(error);
+}

@@ -2,7 +2,7 @@ import { serializeSave } from "../fork/serialize";
 import { FactEnvelope } from "../storage";
 import { Trace } from "../util/trace";
 import { ContentTypeGraph, ContentTypeJson, ContentTypeText, PostAccept, PostContentType } from "./ContentType";
-import { HttpError, isRefusal } from "./errors";
+import { ConnectionError, HttpError, isRefusal } from "./errors";
 import { parseFeedsResponse } from "./messageParsers";
 import { FeedResponse, FeedsResponse, LoadMessage, LoadResponse, LoginResponse } from "./messages";
 import { RetryOptions, RetrySchedule, RetryWaits, resolveRetrySchedule } from "./retry";
@@ -91,11 +91,13 @@ export interface HttpConnection {
  * Build the error to throw for a failed response. A connection that reports the
  * status gets the richer `HttpError`, so callers can read `statusCode` and the
  * raw `body` (issue #234); the status is optional on `HttpFailure`/`HttpRetry`,
- * so a third-party `HttpConnection` that omits it still gets a plain `Error`.
+ * so a third-party `HttpConnection` that omits it gets a `ConnectionError`,
+ * which says the one thing there is to say about it: the request failed and
+ * nothing came back that the replicator produced (issue #409).
  */
 function httpError(response: HttpFailure | HttpRetry): Error {
     return response.statusCode === undefined
-        ? new Error(response.error)
+        ? new ConnectionError(response.error)
         : new HttpError(response.error, response.statusCode, response.body);
 }
 
