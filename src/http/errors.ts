@@ -148,6 +148,14 @@ export function isRefusal(error: unknown): boolean {
  * without one never came back with a response the replicator produced, which
  * is what {@link isUnanswered} reads it for. It extends `Error` rather than
  * `HttpError` for the same reason: there is no status to put on it.
+ *
+ * `WebClient` builds one from a `POST` that failed without a status, and an
+ * application's own `HttpConnection` throws one from `get` to say the same of
+ * a read (issue #533). `get` returns a bare promise rather than an
+ * `HttpResponse`, so throwing this is how a connection reports that nothing
+ * came back, and it is exported from the package entry point for that purpose.
+ * Without it such a connection had to invent a status no server sent in order
+ * for a read to fall back to the local graph.
  */
 export class ConnectionError extends Error {
     constructor(reason: string) {
