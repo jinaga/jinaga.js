@@ -51,6 +51,14 @@ export interface Storage {
     save(envelopes: FactEnvelope[]): Promise<FactEnvelope[]>;
     read(start: FactReference[], specification: Specification): Promise<ProjectedResult[]>;
     /**
+     * Whether `read` would return any result. A store implements this when it
+     * can decide that for less than the cost of composing the results.
+     *
+     * One call reads one graph, as `read` does. A store that wraps another
+     * offers this only when the store it wraps does.
+     */
+    exists?(start: FactReference[], specification: Specification): Promise<boolean>;
+    /**
      * Read as though `staged` had been saved, with one exception. Beneath a
      * negative existential condition, at any depth, a successor walk finds only
      * the facts actually saved, while a predecessor walk reads the predecessors
