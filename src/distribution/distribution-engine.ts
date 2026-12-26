@@ -333,9 +333,19 @@ export class DistributionEngine {
               // projected user is pinned to it. A solution means the rule
               // names the reader; the count of solutions is the number of
               // ways it does, which does not grow with the audience.
+              //
+              // The decision needs one bit, so a store that can reach it for
+              // less than the cost of composing the solutions says so with
+              // `exists` and answers that instead (#527). The question is the
+              // same specification over the same start facts either way; a
+              // store that does not offer `exists` composes the solutions and
+              // the engine tests whether there are any, as before.
               const pinned = pinnedUserQuery(rule.user);
-              const solutions = await this.store.read([...givens, user], pinned);
-              if (solutions.length > 0) {
+              const start = [...givens, user];
+              const named = this.store.exists
+                ? await this.store.exists(start, pinned)
+                : (await this.store.read(start, pinned)).length > 0;
+              if (named) {
                 return {
                   type: 'success'
                 };
