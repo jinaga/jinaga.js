@@ -13,7 +13,7 @@ interface FetchHttpResponse {
 }
 
 /**
- * Did the replicator answer a feed request with a body that does not parse?
+ * Did the replicator answer a read request with a body that does not parse?
  *
  * A read answers from the local graph when the replicator did not answer, and
  * a request that failed on the network is reported as a synthesized 500, which
@@ -22,16 +22,17 @@ interface FetchHttpResponse {
  * A connection that drops partway through the body raises a different error,
  * and stays a network failure.
  *
- * Only the feed requests, `POST /feeds` and `GET /feeds/:hash`. A save whose
- * response does not parse keeps the synthesized status, because that status is
- * what the queue retries on.
+ * The requests a read is made of: `POST /feeds` and `GET /feeds/:hash`, which
+ * name the facts, and `POST /load`, which carries them (issue #532). A save
+ * whose response does not parse keeps the synthesized status, because that
+ * status is what the queue retries on.
  *
  * The error is read by name because it can come from another realm.
  */
-function isMalformedFeedResponse(path: string, answered: boolean, error: any): boolean {
+function isMalformedReadResponse(path: string, answered: boolean, error: any): boolean {
     return answered
         && error.name === 'SyntaxError'
-        && (path === '/feeds' || path.startsWith('/feeds/'));
+        && (path === '/feeds' || path.startsWith('/feeds/') || path === '/load');
 }
 
 export class FetchConnection implements HttpConnection {
@@ -117,7 +118,7 @@ export class FetchConnection implements HttpConnection {
         } catch (error: any) {
             clearTimeout(timeoutId);
 
-            if (isMalformedFeedResponse(tail, answered, error)) {
+            if (isMalformedReadResponse(tail, answered, error)) {
                 throw error;
             }
             if (error.name === 'AbortError') {
@@ -440,7 +441,7 @@ export class FetchConnection implements HttpConnection {
         } catch (error: any) {
             clearTimeout(timeoutId);
 
-            if (isMalformedFeedResponse(tail, answered, error)) {
+            if (isMalformedReadResponse(tail, answered, error)) {
                 throw error;
             }
             if (error.name === 'AbortError') {
