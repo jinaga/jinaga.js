@@ -1,17 +1,17 @@
 import { AuthorizationRuleError, AuthorizationRules, describeAuthorizationRules } from "@src";
 import { Workspace, model as linkModel } from "../linkModel";
 
-// An authorization rule names the holders of public keys, and only a
-// `Jinaga.User` or a `Jinaga.Device` carries one. The TypeScript API already
-// refuses a rule that selects anything else, but a rule loaded from text took
-// any projected type. Such a rule loaded and then admitted nobody, so its
-// author learned of the mistake when a save was refused rather than when the
-// rule was written.
+// An authorization rule names the holders of public keys, and only
+// `Jinaga.User` and `Jinaga.Device` are recognized as key holders. The
+// TypeScript API already refuses a rule that selects anything else, but a rule
+// loaded from text took any projected type. Unless that type had the shape of a
+// user, with `publicKey` as its only field, the rule admitted nobody, and its
+// author learned of the mistake when a save was refused.
 
 describe("Authorization of a rule by the type it projects", () => {
     it("should refuse a rule loaded from a description that projects another type", () => {
-        // The rule projects the workspace the item belongs to, which carries no
-        // public key.
+        // The rule projects the workspace the item belongs to, which is not a
+        // key holder.
         const description = `authorization {
     any Jinaga.User
     (p1: Item) {
@@ -54,7 +54,7 @@ describe("Authorization of a rule by the type it projects", () => {
     });
 
     it("should accept a rule that projects a device", () => {
-        // A device is the other type that carries a public key. No fact in the
+        // A device is the other recognized key holder. No fact in the
         // link model has a device predecessor, so the rule is given the device
         // itself.
         const description = `authorization {

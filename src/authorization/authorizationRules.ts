@@ -293,15 +293,15 @@ export class AuthorizationRuleSpecification implements AuthorizationRule {
         // and no predecessors, so its hash is a function of the key.
         this.projectedType = typeOfLabel(this.specification, this.label);
 
-        // A rule admits the holder of a public key, and only a `Jinaga.User` or
-        // a `Jinaga.Device` carries one. A rule that projects any other type
-        // names no key holder, so it could never admit anyone. Refuse it where
-        // it is written, rather than at the first save it silently refuses.
+        // A rule admits the holder of a public key, and `Jinaga.User` and
+        // `Jinaga.Device` are the only types recognized as key holders. A type
+        // of the application's own is not one, even if it has a `publicKey`
+        // field. Refuse the rule where it is written, so that its author learns
+        // of the mistake before a save depends on it.
         if (this.projectedType !== User.Type && this.projectedType !== Device.Type) {
             throw new AuthorizationRuleError(
                 `The specification of an authorization rule projects '${this.label}', which is a ${this.projectedType}. ` +
-                `An authorization rule names the holders of public keys, so it must project a ${User.Type} or a ${Device.Type}. ` +
-                `A ${this.projectedType} carries no public key, so the rule could never admit anyone. ` +
+                `An authorization rule names the holders of public keys, and only ${User.Type} and ${Device.Type} are recognized as key holders. ` +
                 `Walk on from '${this.label}' to the ${User.Type} or ${Device.Type} the rule means to admit.`);
         }
 
