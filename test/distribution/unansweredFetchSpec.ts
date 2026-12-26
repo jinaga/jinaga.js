@@ -302,6 +302,45 @@ describe("a read over FetchConnection whose response has a broken body (issue #4
     await expect(j.query(blogPosts, blog)).rejects.toMatchObject({ name: "SyntaxError" });
   });
 
+  const errorJson = (status: number, statusText: string, body = "") => new Response(body, {
+    status,
+    statusText,
+    headers: { "content-type": ContentTypeJson }
+  });
+
+  // Criterion 1 of issue #534. The replicator refused the registration and
+  // labelled a body that does not parse as JSON. The refusal is the answer it
+  // gave, so the local graph is not what this read means.
+  it("rejects when the registration is refused with a 403 whose body does not parse", async () => {
+    const j = await replicaHoldingAPost(() => errorJson(403, "Forbidden"));
+
+    await expect(j.query(blogPosts, blog)).rejects.toThrow(DistributionDeniedError);
+  });
+
+  it("rejects when the registration fails with a 400 whose body does not parse", async () => {
+    const j = await replicaHoldingAPost(() => errorJson(400, "Bad Request"));
+
+    const error = await j.query(blogPosts, blog).catch(e => e);
+
+    expect(error).toBeInstanceOf(HttpError);
+    expect(error.statusCode).toBe(400);
+  });
+
+  // The boundary of criterion 4. Reading the status rather than synthesizing a
+  // 500 makes a refused page the refusal it is, and a refused page ends that
+  // feed's fetch with its bookmark unchanged rather than failing the read, as
+  // `documentation/feeds.md` states. So this read still answers from the local
+  // graph, before the change and after it.
+  it("serves the local graph when a feed page is refused with a 403 whose body does not parse", async () => {
+    const j = await replicaHoldingAPost(path => path === "/feeds"
+      ? json(JSON.stringify({ feeds: [FEED] }))
+      : errorJson(403, "Forbidden"));
+
+    const posts = await j.query(blogPosts, blog);
+
+    expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
+  });
+
   // The connection dropped while the body was arriving, so the replicator did
   // not finish answering. That is absence, unlike a body that arrived whole
   // and does not parse.
