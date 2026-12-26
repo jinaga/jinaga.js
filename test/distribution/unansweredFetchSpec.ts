@@ -318,3 +318,141 @@ describe("a read over FetchConnection whose response has a broken body (issue #4
     expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
   });
 });
+
+/**
+ * `POST /load` carries the facts a feed page named, so a body that does not
+ * parse there raises the same question the feed requests already answered
+ * (issue #532). The replicator answered, and the answer was wrong, so the read
+ * must not fall back to the local graph the way it does for a request the
+ * replicator never answered.
+ */
+describe("a /load over FetchConnection whose response has a broken body (issue #532)", () => {
+  const creator = new User("creator");
+  const blog = new Blog(creator, "domain");
+  const blogPosts = model.given(Blog).match((blog, facts) =>
+    facts.ofType(Post).join(post => post.blog, blog)
+  );
+
+  const realFetch = global.fetch;
+  afterEach(() => { global.fetch = realFetch; });
+
+  const json = (body: string, status: number = 200) => new Response(body, {
+    status,
+    headers: { "content-type": ContentTypeJson }
+  });
+
+  /**
+   * A fact the feed page names and the replica does not hold, so the read goes
+   * on to `POST /load` for it. A page naming only facts the replica already
+   * holds never reaches that request.
+   */
+  const unheldPost = { type: Post.Type, hash: "unheld-post-hash" };
+  const feedPage = json(JSON.stringify({ references: [unheldPost], bookmark: "1" }));
+  const feedsAnswer = json(JSON.stringify({ feeds: [FEED] }));
+
+  /** Every request path the connection issued, in order. */
+  function record(respond: (path: string) => Response): string[] {
+    const paths: string[] = [];
+    global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (init?.method !== "OPTIONS") {
+        paths.push(path);
+      }
+      return respond(path);
+    }) as any;
+    return paths;
+  }
+
+  function connect(retrySchedule?: { initialDelayMs: number, maxDelayMs: number, timeoutMs: number }): WebClient {
+    const connection = new FetchConnection(
+      "http://localhost", () => Promise.resolve({}), () => Promise.resolve(false));
+    return new WebClient(connection, new SyncStatusNotifier(),
+      { timeoutSeconds: 5, retry: retrySchedule });
+  }
+
+  async function replicaHoldingAPost(): Promise<Jinaga> {
+    const webClient = connect();
+    const store = new MemoryStore();
+    const factManager = new FactManager(
+      new PassThroughFork(store),
+      new ObservableSource(store),
+      store,
+      new HttpNetwork(webClient),
+      []
+    );
+    const j = new Jinaga(new AuthenticationNoOp(), factManager, null);
+    await j.fact(new Post(blog, creator, heldLocally));
+    return j;
+  }
+
+  // Criterion 1. The replicator answered the load, and the answer was wrong.
+  // Today the read reports that as silence and hands back the single local row,
+  // which reads to an application as a complete answer.
+  it("rejects when a /load is answered with JSON that does not parse", async () => {
+    record(path => path === "/feeds" ? feedsAnswer
+      : path === "/load" ? json('{"facts": [')
+      : feedPage);
+    const j = await replicaHoldingAPost();
+
+    await expect(j.query(blogPosts, blog)).rejects.toMatchObject({ name: "SyntaxError" });
+  });
+
+  // Criterion 2. A broken body is not transient, so repeating the request only
+  // asks the replicator to repeat the defect.
+  it("makes one request and rejects when loadWithRetry is answered with JSON that does not parse", async () => {
+    const paths = record(() => json('{"facts": ['));
+    const webClient = connect({ initialDelayMs: 1, maxDelayMs: 1, timeoutMs: 3 });
+
+    await expect(webClient.loadWithRetry({ references: [unheldPost] }))
+      .rejects.toMatchObject({ name: "SyntaxError" });
+
+    expect(paths.filter(p => p === "/load")).toEqual(["/load"]);
+  });
+
+  // Criterion 3. The connection dropped while the body was arriving, so the
+  // replicator did not finish answering. That is absence, and the local graph
+  // is still the only answer there is.
+  it("serves the local graph when the connection drops partway through the /load body", async () => {
+    const dropped = () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"facts": ['));
+        controller.error(new TypeError("terminated"));
+      }
+    }), { status: 200, headers: { "content-type": ContentTypeJson } });
+    record(path => path === "/feeds" ? feedsAnswer
+      : path === "/load" ? dropped()
+      : feedPage);
+    const j = await replicaHoldingAPost();
+
+    const posts = await j.query(blogPosts, blog);
+
+    expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
+  });
+
+  // Criterion 4. A 5xx is transient whatever its body says, so the retry
+  // schedule still runs. The replicator never answered the request, so a body
+  // that does not parse carries no answer either.
+  it.each([
+    ["a body that parses", '{"reason": "upstream failed"}'],
+    ["a body that does not parse", '{"facts": ['],
+  ])("retries a /load answered with a 5xx carrying %s", async (_label, body) => {
+    const paths = record(() => json(body, 503));
+    const webClient = connect({ initialDelayMs: 1, maxDelayMs: 1, timeoutMs: 3 });
+
+    await expect(webClient.loadWithRetry({ references: [unheldPost] })).rejects.toThrow(HttpError);
+
+    expect(paths.filter(p => p === "/load").length).toBeGreaterThan(1);
+  });
+
+  // Criterion 5. A save whose response does not parse keeps the synthesized
+  // 500, because that status is what the queue retries on.
+  it("reports the synthesized 500 when a /save is answered with JSON that does not parse", async () => {
+    record(() => json('{"facts": ['));
+    const webClient = connect();
+
+    await expect(webClient.save([])).rejects.toMatchObject({
+      name: "HttpError",
+      statusCode: 500
+    });
+  });
+});
