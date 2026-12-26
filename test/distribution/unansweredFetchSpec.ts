@@ -345,10 +345,12 @@ describe("a /load over FetchConnection whose response has a broken body (issue #
    * A fact the feed page names and the replica does not hold, so the read goes
    * on to `POST /load` for it. A page naming only facts the replica already
    * holds never reaches that request.
+   *
+   * Each request gets a response of its own, because a body can be read once.
    */
   const unheldPost = { type: Post.Type, hash: "unheld-post-hash" };
-  const feedPage = json(JSON.stringify({ references: [unheldPost], bookmark: "1" }));
-  const feedsAnswer = json(JSON.stringify({ feeds: [FEED] }));
+  const feedPage = () => json(JSON.stringify({ references: [unheldPost], bookmark: "1" }));
+  const feedsAnswer = () => json(JSON.stringify({ feeds: [FEED] }));
 
   /** Every request path the connection issued, in order. */
   function record(respond: (path: string) => Response): string[] {
@@ -389,9 +391,9 @@ describe("a /load over FetchConnection whose response has a broken body (issue #
   // Today the read reports that as silence and hands back the single local row,
   // which reads to an application as a complete answer.
   it("rejects when a /load is answered with JSON that does not parse", async () => {
-    record(path => path === "/feeds" ? feedsAnswer
+    record(path => path === "/feeds" ? feedsAnswer()
       : path === "/load" ? json('{"facts": [')
-      : feedPage);
+      : feedPage());
     const j = await replicaHoldingAPost();
 
     await expect(j.query(blogPosts, blog)).rejects.toMatchObject({ name: "SyntaxError" });
@@ -419,13 +421,14 @@ describe("a /load over FetchConnection whose response has a broken body (issue #
         controller.error(new TypeError("terminated"));
       }
     }), { status: 200, headers: { "content-type": ContentTypeJson } });
-    record(path => path === "/feeds" ? feedsAnswer
+    const paths = record(path => path === "/feeds" ? feedsAnswer()
       : path === "/load" ? dropped()
-      : feedPage);
+      : feedPage());
     const j = await replicaHoldingAPost();
 
     const posts = await j.query(blogPosts, blog);
 
+    expect(paths).toContain("/load");
     expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
   });
 
