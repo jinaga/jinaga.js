@@ -3,6 +3,7 @@ import {
   DistributionDeniedError,
   DistributionDiagnostic,
   FactManager,
+  FetchConnection,
   ForbiddenError,
   HttpConnection,
   HttpError,
@@ -244,6 +245,76 @@ describe("a read whose fetch the replicator did not answer (issue #409)", () => 
     const posts = await j.query(blogPosts, blog);
 
     expect(connection.feedsPosts).toBeGreaterThan(postsAfterFailure);
+    expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
+  });
+});
+
+/**
+ * The same read over the connection an application uses. `FetchConnection`
+ * reports a request that failed on the network as a status of its own, so what
+ * it does with a body it cannot parse decides whether that body reads as an
+ * answer or as silence. A stub connection cannot show that.
+ */
+describe("a read over FetchConnection whose response has a broken body (issue #409)", () => {
+  const creator = new User("creator");
+  const blog = new Blog(creator, "domain");
+  const blogPosts = model.given(Blog).match((blog, facts) =>
+    facts.ofType(Post).join(post => post.blog, blog)
+  );
+
+  const realFetch = global.fetch;
+  afterEach(() => { global.fetch = realFetch; });
+
+  const json = (body: string) => new Response(body, {
+    status: 200,
+    headers: { "content-type": ContentTypeJson }
+  });
+
+  async function replicaHoldingAPost(respond: (path: string) => Response): Promise<Jinaga> {
+    global.fetch = jest.fn(async (url: string) => respond(new URL(url).pathname)) as any;
+    const connection = new FetchConnection(
+      "http://localhost", () => Promise.resolve({}), () => Promise.resolve(false));
+    const webClient = new WebClient(connection, new SyncStatusNotifier(), { timeoutSeconds: 5 });
+    const store = new MemoryStore();
+    const factManager = new FactManager(
+      new PassThroughFork(store),
+      new ObservableSource(store),
+      store,
+      new HttpNetwork(webClient),
+      []
+    );
+    const j = new Jinaga(new AuthenticationNoOp(), factManager, null);
+    await j.fact(new Post(blog, creator, heldLocally));
+    return j;
+  }
+
+  it("rejects when the registration is answered with JSON that does not parse", async () => {
+    const j = await replicaHoldingAPost(() => json('{"feeds": ['));
+
+    await expect(j.query(blogPosts, blog)).rejects.toMatchObject({ name: "SyntaxError" });
+  });
+
+  it("rejects when a feed page is answered with JSON that does not parse", async () => {
+    const j = await replicaHoldingAPost(path => path === "/feeds"
+      ? json(JSON.stringify({ feeds: [FEED] }))
+      : json('{"references": ['));
+
+    await expect(j.query(blogPosts, blog)).rejects.toMatchObject({ name: "SyntaxError" });
+  });
+
+  // The connection dropped while the body was arriving, so the replicator did
+  // not finish answering. That is absence, unlike a body that arrived whole
+  // and does not parse.
+  it("serves the local graph when the connection drops partway through the body", async () => {
+    const j = await replicaHoldingAPost(() => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"feeds": ['));
+        controller.error(new TypeError("terminated"));
+      }
+    }), { status: 200, headers: { "content-type": ContentTypeJson } }));
+
+    const posts = await j.query(blogPosts, blog);
+
     expect(posts.map(p => p.createdAt)).toEqual([heldLocally]);
   });
 });

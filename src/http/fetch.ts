@@ -12,6 +12,28 @@ interface FetchHttpResponse {
     response: any;
 }
 
+/**
+ * Did the replicator answer a feed request with a body that does not parse?
+ *
+ * A read answers from the local graph when the replicator did not answer, and
+ * a request that failed on the network is reported as a synthesized 500, which
+ * reads as exactly that. A successful response whose JSON is broken is an
+ * answer, and a defect, so it has to reach the caller as the parse error it is.
+ * A connection that drops partway through the body raises a different error,
+ * and stays a network failure.
+ *
+ * Only the feed requests, `POST /feeds` and `GET /feeds/:hash`. A save whose
+ * response does not parse keeps the synthesized status, because that status is
+ * what the queue retries on.
+ *
+ * The error is read by name because it can come from another realm.
+ */
+function isMalformedFeedResponse(path: string, answered: boolean, error: any): boolean {
+    return answered
+        && error.name === 'SyntaxError'
+        && (path === '/feeds' || path.startsWith('/feeds/'));
+}
+
 export class FetchConnection implements HttpConnection {
     constructor(
         private url: string,
@@ -68,6 +90,7 @@ export class FetchConnection implements HttpConnection {
     private async httpGet(tail: string, headers: HttpHeaders): Promise<FetchHttpResponse> {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 30000);
+        let answered = false;
 
         try {
             const response = await fetch(this.url + tail, {
@@ -81,6 +104,7 @@ export class FetchConnection implements HttpConnection {
 
             clearTimeout(timeoutId);
 
+            answered = response.status < 400;
             const contentType = response.headers.get('content-type') || '';
             const responseBody = contentType.includes(ContentTypeJson) ? await response.json() : await response.text();
 
@@ -93,6 +117,9 @@ export class FetchConnection implements HttpConnection {
         } catch (error: any) {
             clearTimeout(timeoutId);
 
+            if (isMalformedFeedResponse(tail, answered, error)) {
+                throw error;
+            }
             if (error.name === 'AbortError') {
                 Trace.warn('Network request timed out.');
                 return {
@@ -379,6 +406,7 @@ export class FetchConnection implements HttpConnection {
     private async httpPost(tail: string, headers: HttpHeaders, contentType: PostContentType, accept: PostAccept, body: string, timeoutSeconds: number): Promise<FetchHttpResponse> {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
+        let answered = false;
 
         try {
             if (accept) {
@@ -399,6 +427,7 @@ export class FetchConnection implements HttpConnection {
 
             clearTimeout(timeoutId);
 
+            answered = response.status < 400;
             const responseContentType = response.headers.get('content-type') || '';
             const responseBody = responseContentType.includes(ContentTypeJson) ? await response.json() : await response.text();
 
@@ -411,6 +440,9 @@ export class FetchConnection implements HttpConnection {
         } catch (error: any) {
             clearTimeout(timeoutId);
 
+            if (isMalformedFeedResponse(tail, answered, error)) {
+                throw error;
+            }
             if (error.name === 'AbortError') {
                 Trace.warn('Network request timed out.');
                 return {
