@@ -107,7 +107,13 @@ export class FetchConnection implements HttpConnection {
 
             answered = response.status < 400;
             const contentType = response.headers.get('content-type') || '';
-            const responseBody = contentType.includes(ContentTypeJson) ? await response.json() : await response.text();
+            // An error response's body only enriches the status (issue #534).
+            // Reading it the same best-effort way the stream does keeps a body
+            // that cannot be read from displacing the status the replicator
+            // sent, which is what everything downstream classifies on.
+            const responseBody = response.status >= 400
+                ? await this.readErrorBody(response)
+                : (contentType.includes(ContentTypeJson) ? await response.json() : await response.text());
 
             return {
                 statusCode: response.status,
@@ -336,17 +342,19 @@ export class FetchConnection implements HttpConnection {
     }
 
     /**
-     * Read a failed stream response's body for its diagnostic text, best
-     * effort. The body only enriches the error being reported; a body that
-     * cannot be read must not displace the status code that is the point of
-     * reporting it at all.
+     * Read a failed response's body for its diagnostic text, best effort. The
+     * body only enriches the error being reported; a body that cannot be read
+     * must not displace the status code that is the point of reporting it at
+     * all. `get`, `post` and `getStream` all read an error body this way, so
+     * each reports the status the replicator sent whatever the body holds
+     * (issue #534).
      */
     private async readErrorBody(response: Response): Promise<unknown> {
         try {
             const contentType = response.headers?.get('content-type') || '';
             return contentType.includes(ContentTypeJson) ? await response.json() : await response.text();
         } catch (err) {
-            Trace.warn(`Could not read the body of a failed feed stream response: ${err}`);
+            Trace.warn(`Could not read the body of a failed response: ${err}`);
             return null;
         }
     }
@@ -430,7 +438,10 @@ export class FetchConnection implements HttpConnection {
 
             answered = response.status < 400;
             const responseContentType = response.headers.get('content-type') || '';
-            const responseBody = responseContentType.includes(ContentTypeJson) ? await response.json() : await response.text();
+            // Best effort for an error body, as in `httpGet` (issue #534).
+            const responseBody = response.status >= 400
+                ? await this.readErrorBody(response)
+                : (responseContentType.includes(ContentTypeJson) ? await response.json() : await response.text());
 
             return {
                 statusCode: response.status,

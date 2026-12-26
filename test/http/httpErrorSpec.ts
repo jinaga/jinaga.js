@@ -1,4 +1,4 @@
-import { FetchConnection, HttpError, SyncStatusNotifier, WebClient } from "@src";
+import { FetchConnection, ForbiddenError, HttpError, SyncStatusNotifier, WebClient } from "@src";
 import { ContentTypeJson, PostAccept, PostContentType } from "../../src/http/ContentType";
 import { HttpConnection, HttpResponse } from "../../src/http/web-client";
 
@@ -132,6 +132,151 @@ describe("HTTP error diagnostics (issue #234)", () => {
 
     it.each([400, 401, 404, 409, 422])("fails immediately on a deterministic %i", async (status) => {
       expect(await resultFor(status)).toBe("failure");
+    });
+  });
+
+  describe("FetchConnection reads an error response whose JSON body does not parse (issue #534)", () => {
+    const realFetch = global.fetch;
+    afterEach(() => { global.fetch = realFetch; });
+
+    let reauthentications = 0;
+    let fetches: string[] = [];
+
+    // A real Response, because `fakeResponse` above resolves `json()` whatever
+    // the body is and so can never fail to parse.
+    function unparseableJson(status: number, statusText: string, body: string) {
+      return () => new Response(body, {
+        status,
+        statusText,
+        headers: { "content-type": ContentTypeJson }
+      });
+    }
+
+    // The two bodies a replicator or a proxy in front of it can send under an
+    // `application/json` label that do not parse.
+    const bodies: [string, string][] = [
+      ["an empty body", ""],
+      ["a truncated body", '{"reason": "No rule covers this reader.'],
+    ];
+
+    function connection(reauthenticateSucceeds = false) {
+      reauthentications = 0;
+      return new FetchConnection(
+        "http://localhost",
+        () => Promise.resolve({}),
+        () => { reauthentications++; return Promise.resolve(reauthenticateSucceeds); }
+      );
+    }
+
+    // Answers each request with the next maker, repeating the last one.
+    function respondInOrder(...makers: (() => Response)[]) {
+      fetches = [];
+      let attempt = 0;
+      global.fetch = jest.fn(async (url: string) => {
+        fetches.push(String(url));
+        return makers[Math.min(attempt++, makers.length - 1)]();
+      }) as any;
+    }
+
+    // Criterion 4. The replicator judged this reader and refused, and an
+    // unreadable body does not displace the status that says so.
+    it.each(bodies)("raises ForbiddenError for a 403 to a GET with %s", async (_label, body) => {
+      respondInOrder(unparseableJson(403, "Forbidden", body));
+
+      const error = await connection().get("/feeds/abc").catch(e => e);
+
+      expect(error).toBeInstanceOf(ForbiddenError);
+      expect(error.statusCode).toBe(403);
+      expect(error.message).toBe("Forbidden");
+      expect(fetches).toHaveLength(1);
+    });
+
+    it.each(bodies)("raises HttpError 400 for a 400 to a GET with %s", async (_label, body) => {
+      respondInOrder(unparseableJson(400, "Bad Request", body));
+
+      const error = await connection().get("/feeds/abc").catch(e => e);
+
+      expect(error).toBeInstanceOf(HttpError);
+      expect(error.statusCode).toBe(400);
+    });
+
+    // Criterion 2. A refused save is refused, not retried: the queue reads the
+    // status, so a synthesized 500 here repeats a request the replicator has
+    // already answered.
+    it.each(bodies)("raises ForbiddenError after one request for a 403 to POST /save with %s", async (_label, body) => {
+      respondInOrder(unparseableJson(403, "Forbidden", body));
+
+      const error = await connection()
+        .post("/save", ContentTypeJson, ContentTypeJson, "{}", 30)
+        .catch(e => e);
+
+      expect(error).toBeInstanceOf(ForbiddenError);
+      expect(error.statusCode).toBe(403);
+      expect(fetches).toHaveLength(1);
+    });
+
+    it.each(bodies)("reports a 400 to POST /save as a failure after one request with %s", async (_label, body) => {
+      respondInOrder(unparseableJson(400, "Bad Request", body));
+
+      const response = await connection().post("/save", ContentTypeJson, ContentTypeJson, "{}", 30);
+
+      expect(response).toMatchObject({ result: "failure", statusCode: 400 });
+      expect(fetches).toHaveLength(1);
+    });
+
+    // Criterion 3. A challenge is still a challenge, so the connection
+    // reauthenticates once and sends the request again.
+    it("reauthenticates once and sends the request again for a 401 whose body does not parse", async () => {
+      respondInOrder(
+        unparseableJson(401, "Unauthorized", ""),
+        () => new Response(JSON.stringify({ feeds: ["feed-hash"] }), {
+          status: 200,
+          headers: { "content-type": ContentTypeJson }
+        }));
+
+      const response = await connection(true)
+        .post("/feeds", ContentTypeJson, ContentTypeJson, "{}", 30);
+
+      expect(response).toMatchObject({ result: "success", response: { feeds: ["feed-hash"] } });
+      expect(reauthentications).toBe(1);
+      expect(fetches).toHaveLength(2);
+    });
+
+    // Criterion 5. A 503 is reported as the 503 it is, and a 503 is retryable
+    // today, so the queue still retries it.
+    it.each(bodies)("reports a 503 as a retryable 503 with %s", async (_label, body) => {
+      respondInOrder(unparseableJson(503, "Service Unavailable", body));
+
+      const response = await connection().post("/save", ContentTypeJson, ContentTypeJson, "{}", 30);
+
+      expect(response).toMatchObject({
+        result: "retry",
+        statusCode: 503,
+        error: "Service Unavailable"
+      });
+    });
+
+    // Criterion 6. A request that got no response at all still reports the
+    // synthesized status, which is what tells a read that nothing answered.
+    it("still synthesizes a 500 when the request gets no response", async () => {
+      fetches = [];
+      global.fetch = jest.fn(async () => { throw new TypeError("fetch failed"); }) as any;
+
+      const response = await connection().post("/save", ContentTypeJson, ContentTypeJson, "{}", 30);
+
+      expect(response).toMatchObject({ result: "retry", statusCode: 500 });
+    });
+
+    it("still synthesizes a 408 when the request times out", async () => {
+      global.fetch = jest.fn(async () => {
+        const error = new Error("The operation was aborted.");
+        error.name = "AbortError";
+        throw error;
+      }) as any;
+
+      const response = await connection().post("/save", ContentTypeJson, ContentTypeJson, "{}", 30);
+
+      expect(response).toMatchObject({ result: "retry", statusCode: 408 });
     });
   });
 
