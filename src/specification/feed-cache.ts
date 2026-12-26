@@ -16,35 +16,33 @@ export interface FeedObject {
     feed: Specification;
 }
 
-type FeedByHash = {
-    [hash: string]: FeedObject;
-};
-
 export class FeedCache {
-    private feedByHash: FeedByHash = {};
+    // A Map rather than an object: a hash arrives from the wire, and an object
+    // answers for every name it inherits from Object.prototype, so a hash
+    // nobody registered would resolve to a feed that does not exist. A Map also
+    // holds the registrations of every earlier call in place, so registering a
+    // feed costs the same however many are already held.
+    private feedByHash = new Map<string, FeedObject>();
 
     addFeeds(feeds: Specification[], namedStart: ReferencesByName): string[] {
-        const feedsByHash = feeds.reduce((map, feed) => {
-            const feedObject: FeedObject = {
+        const feedHashes: string[] = [];
+        const returned = new Set<string>();
+        for (const feed of feeds) {
+            const hash = computeFeedHash(feed, namedStart);
+            this.feedByHash.set(hash, {
                 namedStart,
                 feed
-            };
-            const hash = computeFeedHash(feed, namedStart);
-            return ({
-                ...map,
-                [hash]: feedObject
             });
-        }, {} as FeedByHash);
-        const feedHashes = Object.keys(feedsByHash);
-        this.feedByHash = {
-            ...this.feedByHash,
-            ...feedsByHash
-        };
+            if (!returned.has(hash)) {
+                returned.add(hash);
+                feedHashes.push(hash);
+            }
+        }
         return feedHashes;
     }
 
     getFeed(feed: string): FeedObject | undefined {
-        return this.feedByHash[feed];
+        return this.feedByHash.get(feed);
     }
 }
 
