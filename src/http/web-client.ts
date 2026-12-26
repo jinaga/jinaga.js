@@ -81,6 +81,24 @@ export interface HttpRetry {
 export type HttpResponse = HttpSuccess | HttpFailure | HttpRetry;
 
 export interface HttpConnection {
+    /**
+     * Read a path, resolving with the parsed response body. It reports a
+     * failure only by throwing, and which error it throws is what tells a read
+     * whether the replicator answered (issue #533). `isUnanswered` in
+     * `./errors` reads exactly these three cases:
+     *
+     * - **A response with an error status.** Throw an `HttpError` carrying that
+     *   status, or a `ForbiddenError` for a 403. The replicator answered, so a
+     *   status it will repeat rejects and a transient one falls back to the
+     *   local graph.
+     * - **No response at all.** Throw a `ConnectionError`. There is no status
+     *   to report, and none is to be invented: a request that got no response
+     *   never reached a replicator that could judge it, and a read it did not
+     *   answer serves the replica's own graph.
+     * - **Anything else thrown** is read as a defect rather than as absence,
+     *   and `query` rejects with it. A malformed response is the case this
+     *   keeps outside: the replicator answered and the answer was wrong.
+     */
     get(path: string): Promise<{}>;
     getStream(path: string, onResponse: (response: {}) => Promise<void>, onError: (err: Error) => void, feedRefreshIntervalSeconds: number): () => void;
     post(path: string, contentType: PostContentType, accept: PostAccept, body: string, timeoutSeconds: number): Promise<HttpResponse>;
